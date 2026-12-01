@@ -30,7 +30,7 @@
       }
       $('results').append(row);
     }
-    if (state.status === 'completed' && state.total && !exported) { exported = true; download('html').catch(e => { $('status').textContent = e.message; }); }
+    if (state.status === 'completed' && state.total && !exported) { exported = true; $('completion').showModal(); }
   }
   async function poll() {
     if (polling) return;
@@ -56,6 +56,13 @@
     catch (e) { $('status').textContent = e.message; } finally { busy = false; $('start').disabled = false; }
   };
   for (const kind of ['html', 'json']) $(kind).onclick = () => download(kind).catch(e => { $('status').textContent = e.message; });
+  $('download-later').onclick = () => $('completion').close();
+  $('download-final').onclick = async () => {
+    $('download-final').disabled = true;
+    try { await download('html'); $('completion').close(); }
+    catch (e) { $('status').textContent = e.message; }
+    finally { $('download-final').disabled = false; }
+  };
   if (!token) return;
   try { await api('/api/session', 'POST', {}); online = true; $('report').src = '/report'; await poll(); setInterval(poll, 2000); }
   catch { online = false; }

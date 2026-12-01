@@ -28,7 +28,7 @@ python -m venv .venv
 
 Para Chrome, substituir `--browser edge` por `--browser chrome`. O gerador executa três falhas intencionais, um caso aprovado e um ignorado: são a massa da demonstração. Para resultados próprios autorizados, trocar `demo/results` pelo diretório que contém `output.xml` e evidências. `--report` escolhe o HTML gerado; `--state-dir` escolhe o estado privado; `--port` muda a porta local (padrão 8877).
 
-Na janela aberta, clicar no botão do relatório, informar um board e preparar. Iniciar a fila, revisar e salvar/descartar os formulários fictícios. Ao concluir, há tentativa de download automático do HTML; os botões de exportação permitem repetir o download. Ctrl+C encerra o serviço. Se a abertura do navegador falhar, a fila pausa; conferir driver/política/rede antes de retomar.
+Na janela aberta, clicar no botão do relatório, informar um board e preparar. Iniciar a fila, revisar e salvar/descartar os formulários fictícios. Ao concluir, um modal oferece Baixar relatório final ou Agora não. Nenhum download começa sem ação da pessoa; os botões de exportação continuam disponíveis. Ctrl+C encerra o serviço. Se a abertura do navegador falhar, a fila pausa; conferir driver/política/rede antes de retomar.
 
 Configuração por execução: URL do board, tipo, estado, coluna de referência, área, iteração, responsável, prioridade e tags. São aceitos links HTTPS de `dev.azure.com` com organização/projeto e `_boards`; outros domínios aguardam validação. A URL não é acessada nesta alfa. Estado e coluna são campos diferentes; o mapeamento real continua pendente. A configuração fica congelada durante a fila.
 
@@ -67,3 +67,10 @@ Foram removidos fontes e pacotes da extensão, testes Node e HTML pré-gerado; a
 A base local está pronta para avaliação sintética. Ainda faltam: inspecionar o Azure autorizado, implementar o adaptador real com campos/seletores e login humano, confirmar salvamento e ID correlacionados, anexar evidências, mapear coluna/estado e integrar ao fluxo original. O suporte Edge também precisa de validação no ambiente corporativo. Não inferir que um clique em Salvar ou um número na URL prova a criação de um bug.
 
 Referências: [Selenium: esperas explícitas](https://www.selenium.dev/documentation/webdriver/waits/) e [Microsoft: WebDriver para Edge e políticas](https://learn.microsoft.com/en-us/microsoft-edge/webdriver-chromium/).
+
+## Atualização de 01/12/2026
+Descarte: confirmação humana aberta era interpretada como falha do navegador pelo monitor. O driver agora mantém a confirmação aberta e o monitor aguarda a decisão sem pausar/fechar o formulário. Teste de regressão mantém o diálogo aberto por mais de um ciclo de monitoramento.
+Exportação: modal de confirmação substitui o download automático. Agora não preserva a exportação para depois. A simulação continua sem IDs reais; a confirmação e inclusão de IDs/links Azure permanecem pendentes no adaptador real.
+Ambiente corporativo de 30/11: Robot 6.1.1 interpretava início como None e dois testes de catálogo falhavam. Com Robot 7.5.1, 68 testes passaram em 11,372 s, com três opcionais ignorados, conforme resultado informado pelo executor. Requisitos do complemento ajustados para essa versão validada.
+
+Validação desta atualização: regressão do descarte reproduzida antes da correção; teste Edge completo aprovado depois (18,176 s), incluindo Agora não sem download e exportação posterior. Suíte padrão: 68 testes em 29,761 s, OK com três opcionais ignorados. Reteste no desktop corporativo ainda pendente.

@@ -37,8 +37,12 @@ class DemoDriver:
         from selenium import webdriver
         # Selenium creates its own browser profile; never attach to the user's default profile.
         if self.browser == 'edge':
-            return webdriver.Edge()
-        return webdriver.Chrome()
+            options = webdriver.EdgeOptions()
+            options.set_capability('unhandledPromptBehavior', 'ignore')
+            return webdriver.Edge(options=options)
+        options = webdriver.ChromeOptions()
+        options.set_capability('unhandledPromptBehavior', 'ignore')
+        return webdriver.Chrome(options=options)
 
     def _open(self) -> None:
         from selenium.webdriver.common.by import By
@@ -60,6 +64,7 @@ class DemoDriver:
         self.review.opened()
 
     def _work(self) -> None:
+        from selenium.common.exceptions import UnexpectedAlertPresentException
         try:
             while not self.stopping.is_set():
                 try:
@@ -69,6 +74,9 @@ class DemoDriver:
                         try:
                             if self.driver.current_url != self.origin + '/form':
                                 self.review.pause()
+                        except UnexpectedAlertPresentException:
+                            # A human confirmation is not a closed or broken browser.
+                            continue
                         except Exception:
                             self.review.pause()
                             self._quit()

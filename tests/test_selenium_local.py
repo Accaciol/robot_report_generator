@@ -36,6 +36,7 @@ class SeleniumLocalTests(unittest.TestCase):
             else:
                 from selenium.webdriver.chrome.service import Service
                 create_browser, options = webdriver.Chrome, webdriver.ChromeOptions()
+            options.set_capability('unhandledPromptBehavior', 'ignore')
             options.add_argument('--headless=new')
             options.add_argument('--window-size=1280,900')
             options.add_experimental_option('prefs', {'download.default_directory': str(root)})
@@ -72,6 +73,8 @@ class SeleniumLocalTests(unittest.TestCase):
                 worker.driver.find_element(By.ID, 'save').click()
                 wait.until(lambda _: review.snapshot()['status'] == 'awaiting_decision' and review.snapshot()['active'] == '1')
                 worker.driver.find_element(By.ID, 'discard').click()
+                threading.Event().wait(1.2)  # Keep the human confirmation open across monitor polls.
+                self.assertEqual(review.snapshot()['status'], 'awaiting_decision')
                 worker.driver.switch_to.alert.accept()
                 wait.until(lambda _: review.snapshot()['status'] == 'awaiting_decision' and review.snapshot()['active'] == '2')
                 worker.driver.close()
@@ -83,6 +86,11 @@ class SeleniumLocalTests(unittest.TestCase):
                 wait.until(lambda _: review.snapshot()['status'] == 'completed')
                 self.assertEqual([item['status'] for item in review.snapshot()['results']], ['saved', 'discarded', 'saved'])
                 self.assertEqual(review.snapshot()['results'][0]['reviewed_title'], 'Reviewed title')
+                wait.until(lambda b: b.find_element(By.ID, 'completion').is_displayed())
+                self.assertFalse((root / 'ruzy-resultado-simulado.html').exists())
+                browser.find_element(By.ID, 'download-later').click()
+                self.assertFalse((root / 'ruzy-resultado-simulado.html').exists())
+                browser.find_element(By.ID, 'html').click()
                 wait.until(lambda _: (root / 'ruzy-resultado-simulado.html').exists())
                 evidence = Path.cwd() / 'test-results'
                 evidence.mkdir(exist_ok=True)
