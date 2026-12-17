@@ -27,10 +27,56 @@ python gui.py
 ```
 
 Abra o endereço mostrado no terminal. Ele contém o token da sessão; trate-o
-como credencial e não o compartilhe. Na interface, envie um ZIP com
-`output.xml` e evidências, selecione ou crie um sistema e importe a execução.
+como credencial e não o compartilhe. Na interface, arraste o ZIP com
+`output.xml` e evidências: ele é analisado na hora e aparece um cartão com o
+sistema, a versão, a data e o resultado. Confira e clique em **Importar
+execução**. Os campos só se abrem quando falta alguma informação (por exemplo,
+a versão) ou quando o sistema é novo.
 O catálogo de consulta fica em `/public`; ele não exige autenticação e mostra
 os dados completos do relatório.
+
+### Identificar a execução pelo Robot (Metadata)
+
+Para importar sem digitar nada, declare o Metadata na suíte raiz. O gerador o
+lê do `output.xml` na interface, na CLI e na API de automação:
+
+```bash
+robot --metadata System:"Portal do Cliente" --metadata Version:2.4.1 \
+      --metadata Environment:homologacao Tests/
+```
+
+Ou, fixo no `__init__.robot` da pasta raiz dos testes (o Metadata não é aceito
+em arquivos de resource):
+
+```robotframework
+*** Settings ***
+Metadata    System       Portal do Cliente
+Metadata    System Id    portal-cliente
+Metadata    Version      ${VERSION}
+
+*** Variables ***
+${VERSION}    não informada
+```
+
+e execute `robot --variable VERSION:2.4.1 Tests/`. O `__init__.robot` só vale
+quando a raiz da execução é a pasta que o contém.
+
+| Metadata | Uso | Também aceito |
+|---|---|---|
+| `System` | nome do sistema | `System Name`, `Sistema`, `Application` |
+| `System Id` | identificador (minúsculas, números e hífens) | `Application Id`; sem ele, é gerado a partir de `System` |
+| `Version` | versão do produto | `Product Version`, `Versão`, `Versão do produto` |
+| `Environment` | ambiente | `Ambiente`, `Env` |
+| `Branch`, `Commit` | rastreabilidade | `Git Branch`, `Git Commit`, `Revision` |
+| `Build`, `Build URL` | build/pipeline (`http`/`https`) | `Build Id`, `Build Number`, `Pipeline URL` |
+| `Triggered By` | quem disparou | `Executed By`, `Executado por` |
+
+Os nomes não diferenciam maiúsculas, acentos ou pontuação. Valores como
+`não informada`, `N/A`, `-` ou variáveis não resolvidas (`${VERSION}`) são
+ignorados. O que for informado na tela, nas opções da CLI ou nos campos da API
+tem prioridade sobre o Metadata. Um valor inválido no Metadata (por exemplo,
+um `Build URL` que não começa com `http`) é descartado com um aviso, sem
+bloquear a importação.
 
 ## Usar a CLI
 
@@ -46,6 +92,10 @@ Importar os resultados para o histórico e gerar o relatório:
 python main.py --results-dir caminho/para/resultados \
   --system-id pagamentos --system-name "Pagamentos"
 ```
+
+Sem `--system-id`, `--system-name` e `--system-version`, a CLI usa o Metadata
+do `output.xml` (veja acima). Na falta dele, usa `robot-tests`, `Robot Tests` e
+`não informada`.
 
 É possível usar `--zip` ou `--output-xml` como entrada. `python main.py --help`
 lista as opções. O banco padrão fica em
@@ -88,6 +138,242 @@ vez de embutidas no HTML, e o relatório renderizado fica em cache por até
 10 minutos ou até chegar uma nova execução ou mudar a triagem. O Chart.js fica
 em `frontend/assets/chart.umd.min.js`, então os gráficos funcionam sem
 internet.
+
+## Dicionário do relatório
+
+Esta seção explica cada item do relatório de execução: o que ele mostra, de
+onde vem a informação e, quando é calculado, qual é a conta. Use-a como
+referência ao interpretar ou questionar um número.
+
+### Conceitos usados em todo o relatório
+
+| Termo | Significado |
+| --- | --- |
+| `output.xml` | Arquivo gerado pelo Robot Framework e lido por `core/xml_parser.py` com a API `robot.api.ExecutionResult`. É a fonte dos dados da execução atual. |
+| Histórico | Execuções anteriores do mesmo sistema gravadas no SQLite (`robot-results/report_history.sqlite3`). Cada execução guarda os totais e um *snapshot* de cada teste: status, duração, tags e mensagem de falha (até 2.000 caracteres, só para testes com falha). Com `--no-history`, os itens que dependem dele não aparecem. |
+| Cenário | Um teste do Robot (`*** Test Cases ***`). |
+| Identificador do teste | `Suíte::Teste` (nome da suíte imediata + nome do teste). É o que liga o mesmo teste entre execuções. Renomear a suíte ou o teste faz o relatório considerá-lo um teste novo, e o antigo aparece como removido. |
+| Status | `PASS`, `FAIL`, `SKIP` ou `NOT RUN`, lidos do `output.xml`. |
+| Execução anterior | A execução imediatamente antes da atual no histórico, ordenado pela data da execução. |
+| p.p. | Pontos percentuais: diferença simples entre duas porcentagens (ex.: 92% → 95% = +3 p.p.). |
+
+As regras de situação usam limites configuráveis por variável de ambiente:
+
+| Variável | Padrão | Uso |
+| --- | --- | --- |
+| `ROBOT_REPORT_HEALTH_WARNING` | `95` | Aprovação abaixo disso gera "Atenção". |
+| `ROBOT_REPORT_HEALTH_CRITICAL` | `80` | Aprovação abaixo disso gera "Crítico". |
+| `ROBOT_REPORT_STALE_DAYS` | `7` | Dias sem execução para "Sem execução recente". |
+| `ROBOT_REPORT_FLAKY_WINDOW` | `20` | Quantas execuções recentes entram na detecção de testes instáveis (`0` = todo o histórico). |
+| `ROBOT_REPORT_CRITICAL_TAGS` | `critical,smoke` | Tags que marcam um cenário como crítico (sem diferenciar maiúsculas). |
+
+### Cabeçalho
+
+| Item | Origem / cálculo |
+| --- | --- |
+| Título | Na CLI, `--title`. No servidor, título padrão seguido do nome do sistema (formulário, `--system-name` ou `Metadata System`). |
+| Versão | Versão do produto testado: formulário/`--system-version` → `Metadata Version` do `output.xml` → "não informada". Ver [Identificar a execução pelo Robot](#identificar-a-execução-pelo-robot-metadata). |
+| Gerado em | Data e hora em que o HTML foi gerado (relógio do servidor ou da máquina da CLI). Não é a data da execução. |
+| Ambiente, Branch, Commit, Build, executor | Campos de rastreabilidade (`--environment`, `--branch`, `--commit`, `--build-id`, `--build-url`, `--triggered-by`, API ou Metadata). O commit é cortado nos 10 primeiros caracteres e `refs/heads/` é removido da branch. O Build vira link quando há `build_url` http/https. |
+| Gerador | Atributo `generator` do `output.xml` (versão do Robot que executou). |
+| RPA | Aparece quando o `output.xml` indica execução em modo RPA (`rpa="true"`). |
+| Avisos de leitura | Erros não fatais encontrados ao ler o `output.xml` e metadata ignorada (ex.: `build_url` inválida). |
+
+### Seletor de execução e "Execuções"
+
+- **Execução detalhada**: a lista mostra todas as execuções do histórico. Ao
+  escolher uma execução antiga, os números, gráficos, funcionalidades,
+  instáveis e falhas são recalculados no navegador a partir do *snapshot*
+  daquela execução. A árvore técnica, os passos e as evidências existem só
+  para a execução detalhada (a última importada).
+- **Execuções**: desmarcar uma execução a esconde de todas as abas, gráficos e
+  comparações. A escolha fica salva no navegador; o histórico não muda.
+
+### Aba Visão Executiva
+
+#### Situação geral (selo no topo)
+
+Com histórico no banco, é a mesma situação do painel **Qualidade da
+automação** (ver abaixo). Sem histórico, usa só a execução atual:
+
+1. Nenhum cenário executado → **Sem execução recente**.
+2. Aprovação < `ROBOT_REPORT_HEALTH_CRITICAL` (80%) → **Crítico**.
+3. Aprovação < `ROBOT_REPORT_HEALTH_WARNING` (95%) **ou** pelo menos uma
+   falha → **Atenção**.
+4. Caso contrário → **Saudável**.
+
+#### Indicadores principais
+
+| Item | Origem / cálculo |
+| --- | --- |
+| % de aprovação | `passaram ÷ cenários × 100`, arredondado em 2 casas. Os ignorados (SKIP) contam no total, então reduzem a aprovação. |
+| "vs anterior" (aprovação) | `aprovação atual − aprovação da execução anterior`, em p.p. Só aparece quando há execução anterior e a diferença não é zero. |
+| Barra colorida | Largura de cada cor = `quantidade do status ÷ cenários × 100%`. |
+| Cenários, Passaram, Falharam, Ignorados | Totais de `result.statistics.total` do `output.xml` (o mesmo número do `report.html` do Robot). Se o Robot não fornecer as estatísticas, os testes são contados um a um. |
+| Delta de falhas | `falhas atuais − falhas da execução anterior`. Vermelho quando aumentou. |
+| Duração | Tempo total da suíte raiz no `output.xml` (`elapsed_time`), em segundos. Inclui setup/teardown e espera, não é a soma dos testes. |
+| Delta de duração | `duração atual − duração da execução anterior`, em segundos. Vermelho quando ficou mais lento. |
+
+#### Resumo da execução (frases)
+
+Gerado por `executive_summary` em `core/report_insights.py`. As quatro
+primeiras frases ficam visíveis e o resto em "Mais observações". Cada frase só
+aparece quando se aplica:
+
+| Frase | Regra |
+| --- | --- |
+| "N cenários executados na versão X: Y% de aprovação (±Z p.p.…)" | Totais e delta descritos acima. |
+| "Nenhuma falha" / "N falhas: …" | Separa as falhas por classificação (regressão nova, recorrente, teste novo ou sem histórico). Ver [Classificação das falhas](#classificação-das-falhas). |
+| "Funcionalidades afetadas" | Suítes com pelo menos uma falha (até 5 nomes). |
+| "Causas: …" | Contagem das falhas atuais por categoria de triagem; sem triagem conta como "sem triagem". |
+| Cenários críticos | Testes com alguma tag de `ROBOT_REPORT_CRITICAL_TAGS`. Lista os que falharam ou informa que todos passaram. |
+| Ignorados, instáveis, quarentena, lentos | Quantidade de SKIP, de testes instáveis, em quarentena e "mais lentos que o normal". |
+
+#### Tendência
+
+Gráfico com uma barra por execução visível do histórico: barras empilhadas de
+**Passaram**, **Falharam** e **Ignorados** e a linha **Aprovação (%)**
+(`passaram ÷ cenários × 100` de cada execução). Os valores vêm dos totais
+gravados no banco em cada importação.
+
+#### Qualidade da automação
+
+Aparece quando há histórico no banco (interface web e catálogo). Calculado em
+`core/quality_insights.py` a partir do histórico, da triagem e da quarentena.
+
+| Item | Origem / cálculo |
+| --- | --- |
+| Situação do sistema | Começa em **Saudável** e aplica, nesta ordem: aprovação efetiva < 80% → **Crítico**; última execução há mais de 7 dias → **Sem execução recente** (se ainda estiver saudável); aprovação efetiva < 95% → **Atenção**; queda ≥ 5 p.p. em relação à execução anterior → **Atenção**; alguma regressão nova → **Atenção**; algum teste instável → **Atenção**. Cada regra que dispara vira um motivo na lista. Testes em quarentena não entram nas regressões nem nos instáveis. |
+| Aprovação efetiva | Igual à aprovação, mas sem os testes em quarentena: `passaram (sem quarentena) ÷ cenários (sem quarentena) × 100`, arredondado em 1 casa. Sem quarentena, é igual à aprovação normal. |
+| Tempo médio de correção (MTTR) | Para cada teste, um episódio de falha começa no primeiro FAIL e termina no próximo PASS do mesmo teste (SKIP ou ausência não encerram). `média = soma das durações dos episódios encerrados ÷ número de episódios`, em horas, usando a data das execuções. A mediana das mesmas durações aparece entre parênteses. "—" quando nenhum episódio foi encerrado. |
+| Testes vermelhos agora | Episódios ainda abertos (testes cuja última execução válida foi FAIL). "O mais antigo há N dias" = `agora − início do episódio aberto mais antigo`. |
+| Falhas sem triagem | `falhas da última execução sem classificação ÷ total de falhas da última execução`. |
+| Da meta de N cenários | `cenários da última execução ÷ meta × 100`, arredondado em 1 casa. Só aparece quando a meta do sistema foi definida em **Gestão da qualidade**. |
+| Testes adicionados / removidos | Compara os identificadores da última execução com os da anterior: adicionados = existem só na última; removidos = existem só na anterior. |
+| Causa das falhas atuais | Contagem das falhas da última execução por categoria de triagem (defeito do produto, automação, ambiente, massa de dados, em análise ou sem triagem). |
+| Falhas agrupadas por mensagem | Agrupa falhas da última execução pela "assinatura" da mensagem: primeira linha não vazia, com textos entre aspas trocados por `'…'`, sequências hexadecimais (8+ caracteres) por `#`, números por `N` e espaços repetidos por um só (máx. 160 caracteres). Assim, `Element 'btn-123' not found after 10s` e `Element 'btn-456' not found after 5s` caem no mesmo grupo. Mostra os 10 grupos com mais testes. |
+| Resultado por tag | Para cada tag dos testes da última execução: cenários, aprovados, falhas e `aprovados ÷ cenários × 100`. Tags críticas aparecem primeiro, depois as com mais falhas. Até 30 tags. |
+| Testes em quarentena | Testes marcados em **Gestão da qualidade**, com o motivo e a data. |
+
+#### Testes instáveis
+
+Testes que alternaram entre PASS e FAIL nas execuções recentes. No servidor,
+considera as últimas `ROBOT_REPORT_FLAKY_WINDOW` (20) execuções; no navegador,
+a tabela é recalculada sobre as execuções visíveis.
+
+| Coluna | Cálculo |
+| --- | --- |
+| Oscilações | Quantas vezes o status mudou de PASS para FAIL ou de FAIL para PASS entre execuções consecutivas do teste (SKIP é ignorado e não quebra a sequência). |
+| Aprovações / Reprovações | Quantas execuções do teste terminaram em PASS / FAIL. |
+| Estabilidade | `(1 − oscilações ÷ (aprovações + reprovações − 1)) × 100`. 100% = nunca trocou de status; 0% = trocou em toda execução. |
+
+Um teste só entra na lista com pelo menos uma oscilação, um PASS e um FAIL.
+
+#### Mais lentos que o normal
+
+Compara a duração do teste na execução atual com a **mediana** das durações
+dele nas execuções anteriores (só PASS e FAIL, sem a execução atual).
+
+- Exige pelo menos **3** execuções anteriores do teste.
+- `razão = duração atual ÷ mediana`; `variação = (razão − 1) × 100%`.
+- Entra na lista quando `razão ≥ 1,5` (50% mais lento) **e**
+  `duração atual − mediana ≥ 2 s`. Mostra até 20, do maior para o menor.
+
+#### Testes mais lentos
+
+Os 10 testes com maior duração na execução (`elapsed_time` de cada teste no
+`output.xml`). A coluna "vs mediana histórica" usa a mesma variação do item
+anterior; fica destacada quando o teste também está em "Mais lentos que o
+normal" e mostra "sem histórico" quando há menos de 3 execuções anteriores.
+
+#### Funcionalidades
+
+Uma linha por suíte que contém testes diretamente (em BDD, uma *Feature*).
+
+| Coluna | Cálculo |
+| --- | --- |
+| Aprovação | `PASS ÷ cenários da suíte × 100`, arredondado em 1 casa. |
+| Situação | **Crítica**: há falha e aprovação < 80%. **Atenção**: há falha ou aprovação < 95% (por exemplo, por SKIP). **Saudável**: sem falha e aprovação ≥ 95%. Os limites de 95% e 80% são fixos aqui. |
+| Cenários com falha | Até 5 nomes de testes com FAIL. |
+
+A tabela é ordenada de Crítica para Saudável e, dentro de cada situação, por
+nome.
+
+### Aba Visão Técnica
+
+| Item | Origem / cálculo |
+| --- | --- |
+| Busca e filtros | Filtram a árvore por texto (teste, keyword, tag), status e tag. Não alteram nenhum número. |
+| Tags | Todas as tags dos testes da execução detalhada. |
+| Linha do tempo | Cada barra é um teste: posição = `início do teste − início do primeiro teste`; largura = duração do teste (horários de `start_time` do `output.xml`). Testes sem sobreposição dividem a mesma raia; uma raia nova só aparece quando há testes ao mesmo tempo (execução paralela, ex.: Pabot), com tolerância de 10 ms para o arredondamento dos horários. **Por suíte** faz o mesmo dentro de cada suíte. Resumo: duração total = `fim do último teste − início do primeiro`; paralelismo máximo = número de raias; tempo fora dos testes = `(duração total − tempo coberto por pelo menos um teste) ÷ duração total × 100`; maior teste = maior duração. Mostra até 2.000 testes. |
+| Avisos e erros do log | Mensagens de nível `WARN` e `ERROR` registradas nas keywords (setup, testes e teardown), com o caminho da keyword. Até 100 mensagens. |
+| Árvore de execução | Suítes → testes → keywords, com setup/teardown, estruturas `FOR`, `IF`, `TRY`, `WHILE` e outras, argumentos, documentação, duração e mensagens de log por nível, tudo lido do `output.xml`. Ao abrir um teste com falha, a árvore se expande até a keyword que falhou. |
+| Passos Gherkin | Keywords cujo nome começa com `Given`, `When`, `Then`, `And` ou `But`. |
+| Evidências | Imagens (`<img src>`) e vídeos (links `.webm`/`.mp4`) encontrados nas mensagens das keywords, como os gerados pela Browser Library. Na CLI são embutidos em Base64 (vídeos até 8 MB); no servidor, são servidos por URL. Arquivos fora da pasta de resultados ou ausentes aparecem como indisponíveis. |
+
+### Aba Versões
+
+| Item | Origem / cálculo |
+| --- | --- |
+| Resumo da execução | `cenários · aprovação · versão` da execução escolhida, do histórico. |
+| Filtros | Data inicial/final (data da execução), versão do produto (busca por trecho) e nome do teste ou suíte. |
+| Status | Status do teste na execução escolhida (*snapshot* do histórico). |
+| Comparação | Compara com a execução visível imediatamente anterior: **Adicionado** (não existia antes), **Mantido** (mesmo status), **Status alterado** (destacado quando passou a falhar) e **Removido** (existia antes e não existe mais). |
+| Duração | Duração do teste naquela execução. |
+
+#### Histórico do teste (janela)
+
+Aberto pelo nome do teste ou pelo ícone de histórico. Usa todas as execuções
+do histórico em que o teste aparece, respeitando os filtros da janela.
+
+| Item | Cálculo |
+| --- | --- |
+| Execuções | Quantidade de execuções em que o teste aparece. |
+| Passou / Falhou | Contagem de PASS / FAIL. |
+| Oscilações | Trocas entre PASS e FAIL, como em [Testes instáveis](#testes-instáveis). |
+| Estabilidade | `(1 − oscilações ÷ (PASS + FAIL − 1)) × 100`; 100% com uma única execução válida e 0% sem nenhuma. |
+| Duração média | `soma das durações ÷ número de execuções`. |
+| Linha do tempo | Um ponto por execução: P (PASS), F (FAIL), S (SKIP). |
+
+### Aba Falhas
+
+O número na aba é a quantidade de testes com FAIL na execução selecionada.
+
+#### Classificação das falhas
+
+Calculada para cada teste com FAIL, olhando as execuções anteriores do
+histórico (as visíveis, quando a seleção é feita no navegador):
+
+| Classificação | Regra |
+| --- | --- |
+| **Falha recorrente (Nx seguidas)** | O teste falhou também na(s) execução(ões) imediatamente anterior(es). N = quantidade de FAIL seguidos contando a atual. A sequência para no primeiro status diferente de FAIL ou na primeira execução em que o teste não existia. |
+| **Regressão nova** | Não é recorrente e o status do teste na execução anterior em que ele existia era PASS. |
+| **Nova falha** | Não é recorrente nem regressão: o teste é novo, não tem histórico ou estava SKIP antes. |
+
+#### Itens de cada falha
+
+| Item | Origem / cálculo |
+| --- | --- |
+| Comandos de reexecução | Montados com os testes com FAIL: `robot --rerunfailed output.xml …`, `robot --test "Suíte.Teste" …` (até 50 testes, com o nome completo do Robot) e `rebot --merge` para juntar os resultados. A pasta usada é o nome da pasta da suíte raiz no `output.xml`. |
+| Filtros Causa, Tag e Erro | Causa = categoria de triagem; Tag = tags do teste; Erro = assinatura da mensagem (mesma regra de "Falhas agrupadas por mensagem"). |
+| Classificação e triagem | Selos com a classificação acima, a categoria de triagem (ou "Sem triagem") e "Quarentena" quando o teste está em quarentena. |
+| Suíte · duração · passo com falha | O passo com falha é o primeiro passo Gherkin com FAIL; sem ele, o último passo Gherkin; sem passos Gherkin, a última keyword do teste com FAIL. |
+| Mensagem | Mensagem de falha do teste no `output.xml`. |
+| Obtido × Esperado | Reconhece mensagens de comparação do Robot. `Should Be Equal` (`obtido != esperado`): destaca o trecho diferente entre os dois valores, mantendo o início e o fim em comum. `Should Contain` (`'x' does not contain 'y'`): mostra o valor obtido e o que deveria conter. Textos de várias linhas: mostra o diff linha a linha (até 200 linhas). |
+| Responsável, chamado, comentário | Cadastrados na triagem. O chamado vira link quando é uma URL ou quando há padrão de URL de issue configurado (`{id}` é substituído). |
+| Evidências | As mesmas da árvore técnica para aquele teste. |
+
+#### Testes ignorados
+
+Testes com status SKIP na execução detalhada e o motivo, que é a mensagem do
+teste no `output.xml` (ex.: `Skip    Ambiente indisponível`), ou "não informado".
+
+### Exportação CSV
+
+Uma linha por teste da execução selecionada, com as colunas: suíte, teste,
+status, duração (s, 2 casas), tags, classificação da falha, causa da triagem,
+responsável, chamado, quarentena ("sim") e mensagem (até 1.000 caracteres).
+O arquivo usa `;` como separador e BOM UTF-8 para abrir no Excel em português com acentos corretos.
 
 ## Exportar PDF
 
@@ -149,6 +435,9 @@ A CLI aceita `--branch`, `--commit`, `--build-id`, `--build-url`,
 campos (`branch`, `commit`, `build_id`, `build_url`, `environment` e
 `triggered_by`), e a pipeline `infra/azure-pipelines/robot-report-import.yml`
 já os envia a partir das variáveis do Azure DevOps.
+Na API, `system_id`, `system_name` e `system_version` passam a ser opcionais
+quando a suíte declara o Metadata `System` e `Version`: basta enviar o ZIP no
+campo `file`.
 
 ### Configuração
 
