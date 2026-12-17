@@ -27,13 +27,20 @@
     var current = saved || (prefersDark ? 'dark' : 'light');
     document.documentElement.setAttribute('data-theme', current);
     var btn = document.getElementById('themeToggle');
+    // O ícone (lua/sol) vem do CSS; aqui só o rótulo acessível muda.
+    function labelTheme(theme) {
+      if (!btn) return;
+      var label = theme === 'dark' ? 'Usar tema claro' : 'Usar tema escuro';
+      btn.setAttribute('aria-label', label);
+      btn.title = label;
+    }
     if (btn) {
-      btn.textContent = current === 'dark' ? '☀️ Modo Claro' : '🌙 Modo Escuro';
+      labelTheme(current);
       btn.addEventListener('click', function () {
         var active = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
         document.documentElement.setAttribute('data-theme', active);
         try { localStorage.setItem('robot_report_theme', active); } catch (error) { /* preferência opcional */ }
-        btn.textContent = active === 'dark' ? '☀️ Modo Claro' : '🌙 Modo Escuro';
+        labelTheme(active);
         if (window.parent !== window) {
           window.parent.postMessage({ type: 'robot-report-theme', theme: active }, '*');
         }
@@ -44,7 +51,7 @@
         if (event.source !== window.parent || !event.data || event.data.type !== 'robot-report-theme-sync') { return; }
         if (event.data.theme !== 'dark' && event.data.theme !== 'light') { return; }
         document.documentElement.setAttribute('data-theme', event.data.theme);
-        if (btn) { btn.textContent = event.data.theme === 'dark' ? '☀️ Modo Claro' : '🌙 Modo Escuro'; }
+        labelTheme(event.data.theme);
       });
     }
   })();
@@ -119,7 +126,9 @@
     return origin;
   }
 
-  function toggleNode(el) {
+  function toggleNode(el, event) {
+    // Botões e links dentro do título (histórico, copiar link) têm ação própria.
+    if (event && event.target !== el && event.target.closest && event.target.closest('button, a, summary, input, select')) { return; }
     var node = el.parentElement;
     var expanded = !node.classList.contains('expanded');
     setNodeExpanded(node, expanded);
@@ -259,14 +268,14 @@
     }
 
     function onCopied() {
-      var original = button.textContent;
-      button.textContent = '✓ Copiado!';
-      button.style.borderColor = 'var(--pass)';
-      button.style.color = 'var(--pass)';
+      // Troca só o texto, preservando o ícone do botão.
+      var label = button.querySelector('span') || button;
+      var original = label.textContent;
+      label.textContent = '✓ Copiado';
+      button.classList.add('is-done');
       setTimeout(function () {
-        button.textContent = original;
-        button.style.borderColor = '';
-        button.style.color = '';
+        label.textContent = original;
+        button.classList.remove('is-done');
       }, 2000);
     }
   }
@@ -303,58 +312,89 @@
   })();
 
   var reportTrendChart = null;
-  var reportDonutChart = null;
-  // ---- Gráfico de tendência e Donut Chart ----
+  // ---- Gráfico de tendência ----
+  function cssVar(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+  function fullTrendLabel(entry) {
+    return String(entry.version || entry.timestamp || '').replace('T', ' ');
+  }
+  function trendLabel(entry) {
+    var label = String(entry.version || entry.timestamp || '').replace('T', ' ');
+    return label.length > 22 ? label.slice(0, 21) + '…' : label;
+  }
+  function applyChartTheme(chart) {
+    if (!chart) return;
+    var colors = { pass: cssVar('--pass'), fail: cssVar('--fail'), skip: cssVar('--skip'), accent: cssVar('--accent') };
+    var grid = cssVar('--border');
+    var muted = cssVar('--muted');
+    var sets = chart.data.datasets;
+    sets[0].backgroundColor = colors.pass;
+    sets[1].backgroundColor = colors.fail;
+    sets[2].backgroundColor = colors.skip;
+    sets[3].borderColor = colors.accent;
+    sets[3].backgroundColor = colors.accent;
+    sets[3].pointBackgroundColor = cssVar('--surface');
+    ['x', 'y', 'y1'].forEach(function (axis) {
+      var scale = chart.options.scales[axis];
+      scale.ticks.color = muted;
+      if (scale.grid) scale.grid.color = grid;
+      if (scale.title) scale.title.color = muted;
+    });
+    chart.options.plugins.legend.labels.color = muted;
+    chart.update('none');
+  }
   (function () {
     var history = {{ history|tojson }};
     if (typeof Chart === 'undefined') { return; }
+    var font = getComputedStyle(document.body).fontFamily;
+    Chart.defaults.font.family = font;
+    Chart.defaults.font.size = 12;
 
-    // 1. Tendência Linear
     var trendCtx = document.getElementById('trendChart');
     if (trendCtx && history.length) {
+      var bar = { stack: 'status', borderRadius: 2, borderSkipped: false, maxBarThickness: 36, yAxisID: 'y' };
       reportTrendChart = new Chart(trendCtx, {
-        type: 'line',
+        type: 'bar',
         data: {
-          labels: history.map(function (h) { return (h.version || h.timestamp).replace('T', ' '); }),
+          labels: history.map(trendLabel),
           datasets: [
-            { label: 'Pass', data: history.map(function (h) { return h.passed; }), borderColor: '#1e8e3e', backgroundColor: 'rgba(30,142,62,0.1)', tension: 0.25 },
-            { label: 'Fail', data: history.map(function (h) { return h.failed; }), borderColor: '#d93025', backgroundColor: 'rgba(217,48,37,0.1)', tension: 0.25 },
-            { label: 'Skip', data: history.map(function (h) { return h.skipped || 0; }), borderColor: '#f9ab00', backgroundColor: 'rgba(249,171,0,0.1)', tension: 0.25 },
-            { label: 'Total', data: history.map(function (h) { return h.total; }), borderColor: '#1a73e8', backgroundColor: 'rgba(26,115,232,0.08)', tension: 0.25 }
+            Object.assign({ label: 'Passaram', data: history.map(function (h) { return h.passed; }) }, bar),
+            Object.assign({ label: 'Falharam', data: history.map(function (h) { return h.failed; }) }, bar),
+            Object.assign({ label: 'Ignorados', data: history.map(function (h) { return h.skipped || 0; }) }, bar),
+            { label: 'Aprovação (%)', type: 'line', data: history.map(function (h) { return h.pass_rate || 0; }),
+              yAxisID: 'y1', tension: 0, borderWidth: 2, pointRadius: 3, pointBorderWidth: 2, order: -1 }
           ]
-        },
-        options: { responsive: true, plugins: { legend: { position: 'bottom' } }, scales: { y: { beginAtZero: true } } }
-      });
-    }
-
-    // 2. Gráfico de Rosca (Donut)
-    var donutCtx = document.getElementById('donutChart');
-    if (donutCtx) {
-      reportDonutChart = new Chart(donutCtx, {
-        type: 'doughnut',
-        data: {
-          labels: ['Passou', 'Falhou', 'Ignorado'],
-          datasets: [{
-            data: [REPORT_STATS.passed, REPORT_STATS.failed, REPORT_STATS.skipped],
-            backgroundColor: ['#1e8e3e', '#d93025', '#f9ab00'],
-            borderWidth: 0
-          }]
         },
         options: {
           responsive: true,
-          plugins: { legend: { position: 'bottom' } },
-          onClick: function (evt, elements) {
-            if (elements && elements.length > 0) {
-              var index = elements[0].index;
-              if (index === 1) { // Fail
-                switchToTab('failures');
-              } else {
-                switchToTab('dev');
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8, boxHeight: 8, padding: 16 } },
+            tooltip: {
+              callbacks: {
+                title: function (items) {
+                  var full = items[0].chart.$fullLabels || [];
+                  return full[items[0].dataIndex] || items[0].label;
+                },
+                label: function (item) {
+                  return item.dataset.label + ': ' + item.formattedValue + (item.dataset.yAxisID === 'y1' ? '%' : '');
+                }
               }
             }
+          },
+          scales: {
+            x: { stacked: true, grid: { display: false }, ticks: { maxRotation: 0, autoSkip: true } },
+            y: { stacked: true, beginAtZero: true, ticks: { precision: 0 }, title: { display: true, text: 'Cenários' } },
+            y1: { position: 'right', min: 0, max: 100, grid: { display: false }, ticks: { callback: function (value) { return value + '%'; } } }
           }
         }
       });
+      reportTrendChart.$fullLabels = history.map(fullTrendLabel);
+      applyChartTheme(reportTrendChart);
+      new MutationObserver(function () { applyChartTheme(reportTrendChart); })
+        .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     }
   })();
 
@@ -505,14 +545,17 @@
       }
       updateGlobalView();
       document.querySelectorAll('.version-context').forEach(function (context) {
-        context.textContent = (currentVersion === detailedVersion ? 'Detalhes da execução atual' : 'Resumo histórico — detalhes completos indisponíveis') + ' · filtro: ' + (history[currentVersion].version || history[currentVersion].timestamp);
+        var detailed = currentVersion === detailedVersion;
+        context.textContent = detailed ? 'Execução detalhada' : 'Só resumo: sem árvore e evidências';
+        context.classList.toggle('is-partial', !detailed);
       });
       renderVersion();
     }
     function updateHistoryChart(indices) {
       if (!reportTrendChart) return;
-      reportTrendChart.data.labels = indices.map(function (index) { var entry = history[index]; return (entry.version || entry.timestamp).replace('T', ' '); });
-      ['passed', 'failed', 'skipped', 'total'].forEach(function (field, dataset) {
+      reportTrendChart.data.labels = indices.map(function (index) { return trendLabel(history[index]); });
+      reportTrendChart.$fullLabels = indices.map(function (index) { return fullTrendLabel(history[index]); });
+      ['passed', 'failed', 'skipped', 'pass_rate'].forEach(function (field, dataset) {
         reportTrendChart.data.datasets[dataset].data = indices.map(function (index) { return history[index][field] || 0; });
       });
       reportTrendChart.update();
@@ -665,7 +708,21 @@
       document.getElementById('metricSkipped').textContent = selected.skipped || 0;
       document.getElementById('metricPassRate').textContent = (selected.pass_rate || 0) + '%';
       document.getElementById('metricElapsed').textContent = Number(selected.elapsed_s || 0).toFixed(1) + 's';
-      document.getElementById('failuresTabCount').textContent = selected.failed || 0;
+      var tabCount = document.getElementById('failuresTabCount');
+      tabCount.textContent = selected.failed || 0;
+      tabCount.classList.toggle('is-zero', !selected.failed);
+      var total = selected.total || 0;
+      var bar = document.getElementById('statusBar');
+      if (bar) {
+        var parts = { pass: selected.passed || 0, fail: selected.failed || 0, skip: selected.skipped || 0 };
+        Object.keys(parts).forEach(function (key) {
+          var segment = bar.querySelector('.seg-' + key);
+          if (segment) segment.style.width = (total ? 100 * parts[key] / total : 0) + '%';
+        });
+        bar.setAttribute('aria-label', parts.pass + ' passaram, ' + parts.fail + ' falharam, ' + parts.skip + ' ignorados');
+      }
+      // Resumo e situação descrevem a execução detalhada; somem nas demais.
+      document.querySelectorAll('.hero-current-only').forEach(function (element) { element.hidden = !isCurrent; });
 
       if (!isCurrent) {
         renderFeatures(selected.tests || []);
@@ -686,9 +743,14 @@
           btn.textContent = test.test_name;
           nameCell.appendChild(btn);
           row.appendChild(nameCell);
-          [test.suite_name, test.status, Number(test.elapsed_s || 0).toFixed(2) + 's'].forEach(function (value) {
-            var cell = document.createElement('td'); cell.textContent = value; row.appendChild(cell);
-          });
+          var suiteCell = document.createElement('td'); suiteCell.textContent = test.suite_name; row.appendChild(suiteCell);
+          var statusCell = document.createElement('td');
+          var badge = document.createElement('span');
+          badge.className = 'badge ' + String(test.status || '').replace(' ', '_');
+          badge.textContent = test.status;
+          statusCell.appendChild(badge); row.appendChild(statusCell);
+          var timeCell = document.createElement('td'); timeCell.textContent = Number(test.elapsed_s || 0).toFixed(2) + 's'; row.appendChild(timeCell);
+          var medianCell = document.createElement('td'); medianCell.className = 'meta'; medianCell.textContent = '—'; row.appendChild(medianCell);
           slowestBody.appendChild(row);
         });
       }
@@ -701,10 +763,6 @@
       REPORT_STATS.passRate = selected.pass_rate || 0;
       REPORT_STATS.elapsed = Number(selected.elapsed_s || 0);
       REPORT_STATS.version = selected.version || selected.timestamp;
-      if (reportDonutChart) {
-        reportDonutChart.data.datasets[0].data = [REPORT_STATS.passed, REPORT_STATS.failed, REPORT_STATS.skipped];
-        reportDonutChart.update();
-      }
 
       var activeClassifications = classifyFailuresFor(visibleIndices(), currentVersion);
       document.getElementById('technicalVersionNotice').style.display = isCurrent ? 'none' : 'block';
@@ -730,8 +788,8 @@
               '<div class="failure-header">' +
                 '<div><div class="failure-title-row"><h3>' + escapeHtml(test.test_name) + '</h3>' +
                 '<span class="failure-badge ' + info.kind + '">' + escapeHtml(info.label) + '</span></div>' +
-                '<div class="failure-step">Suíte: ' + escapeHtml(test.suite_name) + '</div></div>' +
-                '<button class="copy-btn" type="button" data-history-test="' + escapeHtml(test.stable_id) + '">📈 Histórico</button>' +
+                '<div class="meta">' + escapeHtml(test.suite_name) + '</div></div>' +
+                '<button class="copy-btn" type="button" data-history-test="' + escapeHtml(test.stable_id) + '"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>Histórico</button>' +
               '</div>' +
               '<div class="failure-message">' + escapeHtml(test.message || 'Mensagem não registrada para esta execução (importada antes do armazenamento de mensagens).') + '</div>';
             historicalFailures.appendChild(card);

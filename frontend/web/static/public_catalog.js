@@ -419,6 +419,7 @@ async function copyToClipboard(text) {
 }
 
 function showReport(systemId, systemName, keepHash = false) {
+  document.body.classList.toggle('viewing-report', Boolean(systemId));
   if (!systemId) {
     reportSection.hidden = true;
     report.removeAttribute('src');
@@ -436,22 +437,60 @@ function showReport(systemId, systemName, keepHash = false) {
 
   // The query value prevents the browser from reusing an old rendered report after an import.
   const hash = keepHash ? reportHash(location.hash) : '';
+  report.style.height = '';
   report.src = `/public/reports/${encodeURIComponent(systemId)}?v=${Date.now()}${hash}`;
   updateUrl(systemId, hash);
 }
 
 function syncThemeWithReport() {
   reportStatus.hidden = true;
+  sendReportViewport();
   report.contentWindow?.postMessage(
     {type: 'robot-report-theme-sync', theme: getTheme()},
     '*'
   );
 }
 
+// ---- Relatório incorporado: altura automática e faixa visível ----
+// O iframe não rola: a página inteira rola e o relatório recebe a parte que
+// está na tela, para manter a barra de abas no topo e centralizar as janelas.
+let viewportFrame = 0;
+function sendReportViewport() {
+  viewportFrame = 0;
+  if (reportSection.hidden || !report.contentWindow) return;
+  const rect = report.getBoundingClientRect();
+  report.contentWindow.postMessage({
+    type: 'robot-report-viewport',
+    top: Math.max(0, -rect.top),
+    height: window.innerHeight - Math.max(0, rect.top),
+  }, '*');
+}
+function scheduleReportViewport() {
+  if (!viewportFrame) viewportFrame = requestAnimationFrame(sendReportViewport);
+}
+window.addEventListener('scroll', scheduleReportViewport, {passive: true});
+window.addEventListener('resize', scheduleReportViewport);
+
+function scrollToReportPosition(data) {
+  const frameTop = report.getBoundingClientRect().top + window.scrollY;
+  const top = Number(data.top) || 0;
+  const height = Number(data.height) || 0;
+  const target = data.block === 'center'
+    ? frameTop + top + height / 2 - window.innerHeight / 2
+    : frameTop + top - (Number(data.offset) || 0) - 12;
+  window.scrollTo({top: Math.max(0, target), behavior: data.smooth ? 'smooth' : 'auto'});
+}
+
 function handleThemeMessage(event) {
   if (event.source !== report.contentWindow || !event.data) return;
   const systemId = select.value;
-  if (event.data.type === 'robot-report-theme') {
+  if (event.data.type === 'robot-report-size') {
+    const height = Math.max(300, Math.ceil(Number(event.data.height) || 0));
+    report.style.height = `${height}px`;
+    scheduleReportViewport();
+  } else if (event.data.type === 'robot-report-scroll') {
+    scrollToReportPosition(event.data);
+  } else if (event.data.type === 'robot-report-theme') {
     setTheme(event.data.theme);
   } else if (event.data.type === 'robot-report-location' && systemId) {
     updateUrl(systemId, reportHash(event.data.hash));

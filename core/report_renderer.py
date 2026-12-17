@@ -133,7 +133,7 @@ class ReportRenderer:
     def render_html(
         self,
         data: ReportData,
-        main_max_width: int = 1240,
+        main_max_width: int = 1280,
         links: dict[str, Any] | None = None,
     ) -> str:
         """Render the report.

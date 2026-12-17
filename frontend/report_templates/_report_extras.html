@@ -8,15 +8,72 @@
     } catch (error) { extrasData = {}; }
     var inFrame = window.parent !== window;
 
+    // ---- Relatório incorporado ao catálogo ----
+    // No catálogo, o iframe cresce até a altura do conteúdo e a página inteira
+    // rola junto. O catálogo informa qual faixa do relatório está visível
+    // (--vp-top e --vp-height) para manter a barra de abas presa no topo e as
+    // janelas (histórico, imagem ampliada) centralizadas na tela.
+    var embedded = inFrame;
+    var lastSentHeight = 0;
+    function sendSize() {
+      if (!embedded) return;
+      var height = Math.ceil(document.body.getBoundingClientRect().height);
+      if (height === lastSentHeight) return;
+      lastSentHeight = height;
+      window.parent.postMessage({ type: 'robot-report-size', height: height }, '*');
+    }
+    if (embedded) {
+      document.documentElement.classList.add('embedded');
+      if (window.ResizeObserver) new ResizeObserver(sendSize).observe(document.body);
+      window.addEventListener('load', sendSize);
+      sendSize();
+      window.addEventListener('message', function (event) {
+        if (event.source !== window.parent || !event.data || event.data.type !== 'robot-report-viewport') return;
+        var top = Math.max(0, Number(event.data.top) || 0);
+        var height = Math.max(200, Number(event.data.height) || window.innerHeight);
+        document.documentElement.style.setProperty('--vp-top', top + 'px');
+        document.documentElement.style.setProperty('--vp-height', height + 'px');
+      });
+    }
+
+    // Rolar até um elemento: incorporado, quem rola é a página do catálogo.
+    function scrollToNode(element, block, instant) {
+      if (!embedded) {
+        element.scrollIntoView({ block: block, behavior: instant ? 'auto' : 'smooth' });
+        return;
+      }
+      sendSize();
+      var rect = element.getBoundingClientRect();
+      var nav = document.querySelector('.report-nav');
+      window.parent.postMessage({
+        type: 'robot-report-scroll',
+        top: rect.top + window.scrollY,
+        height: rect.height,
+        block: block,
+        offset: nav ? nav.getBoundingClientRect().height : 0,
+        smooth: !instant
+      }, '*');
+    }
+
     function cssEscape(value) {
       return window.CSS && CSS.escape ? CSS.escape(value) : String(value).replace(/["\\]/g, '\\$&');
     }
 
+    // Confirmação breve sem apagar o ícone: troca o texto do <span> do botão
+    // ou, em botões só com ícone, marca o botão e mostra o texto no title.
     function flash(button, text) {
       if (!button) return;
-      var original = button.textContent;
-      button.textContent = text;
-      setTimeout(function () { button.textContent = original; }, 2000);
+      var label = button.querySelector('span');
+      button.classList.add('is-done');
+      if (label) {
+        var original = label.textContent;
+        label.textContent = text;
+        setTimeout(function () { label.textContent = original; button.classList.remove('is-done'); }, 2000);
+      } else {
+        var title = button.title;
+        button.title = text;
+        setTimeout(function () { button.title = title; button.classList.remove('is-done'); }, 2000);
+      }
     }
 
     function copyText(text, button) {
@@ -113,7 +170,7 @@
       setNodeExpanded(node, true);
       var origin = node.dataset.status === 'FAIL' ? expandFailurePath(node) : null;
       var target = origin || node;
-      target.scrollIntoView({ block: 'center', behavior: instant ? 'auto' : 'smooth' });
+      scrollToNode(target, 'center', instant);
       highlight(target);
       window.reportUpdateLocation({ aba: 'dev', teste: stableId });
       return true;
@@ -125,7 +182,7 @@
       if (typeof window.reportShowDetailed === 'function') window.reportShowDetailed();
       switchToTab('failures', { silent: true });
       card.hidden = false;
-      card.scrollIntoView({ block: 'start', behavior: instant ? 'auto' : 'smooth' });
+      scrollToNode(card, 'start', instant);
       highlight(card);
       window.reportUpdateLocation({ aba: 'failures', teste: stableId });
       return true;
@@ -148,6 +205,30 @@
       var copy = event.target.closest('[data-copy-text]');
       if (copy) {
         copyText(copy.dataset.copyText, copy);
+      }
+    });
+
+    // ---- Menus suspensos (<details class="menu">) ----
+    function closeMenus(except) {
+      document.querySelectorAll('details.menu[open]').forEach(function (menu) {
+        if (menu !== except) menu.removeAttribute('open');
+      });
+    }
+    document.addEventListener('click', function (event) {
+      var menu = event.target.closest('details.menu');
+      // Clicar num item fecha o menu; clicar fora fecha todos.
+      if (menu && event.target.closest('.menu-list button, .menu-list a') && !menu.classList.contains('visibility-menu')) {
+        setTimeout(function () { menu.removeAttribute('open'); }, 0);
+      }
+      closeMenus(menu);
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key !== 'Escape') return;
+      var open = document.querySelector('details.menu[open]');
+      if (open) {
+        open.removeAttribute('open');
+        var summary = open.querySelector('summary');
+        if (summary) summary.focus();
       }
     });
 
@@ -270,57 +351,369 @@
       });
     }
 
-    // ---- Linha do tempo (Gantt) ----
+    // Conteúdo recolhido (observações extras) precisa estar aberto no papel.
+    // O gráfico é um canvas já pintado: imprime com as cores do tema claro.
+    var themeBeforePrint = null;
+    window.addEventListener('beforeprint', function () {
+      document.querySelectorAll('.more-notes').forEach(function (details) { details.open = true; });
+      themeBeforePrint = document.documentElement.getAttribute('data-theme');
+      if (themeBeforePrint === 'dark') document.documentElement.setAttribute('data-theme', 'light');
+    });
+    window.addEventListener('afterprint', function () {
+      if (themeBeforePrint === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+      themeBeforePrint = null;
+    });
+
+    // ---- Linha do tempo compacta ----
+    // Testes sequenciais dividem a mesma raia; uma raia nova só aparece quando
+    // há testes ao mesmo tempo (execução em paralelo). Zoom pelos botões,
+    // Ctrl + roda do mouse ou seleção na miniatura; arrastar desloca a janela.
     var timelineDrawn = false;
-    function svgNode(name, attributes) {
-      var node = document.createElementNS('http://www.w3.org/2000/svg', name);
-      Object.keys(attributes || {}).forEach(function (key) { node.setAttribute(key, attributes[key]); });
+    function el(tag, className, text) {
+      var node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
       return node;
     }
+    function formatSeconds(value, step) {
+      // step = espaçamento entre marcas: define quantas casas decimais mostrar.
+      if (value >= 60) {
+        var minutes = Math.floor(value / 60);
+        var seconds = Math.round(value - minutes * 60);
+        return minutes + 'min' + (seconds ? ' ' + seconds + 's' : '');
+      }
+      if (step !== undefined && step < 0.01) return Math.round(value * 1000) + 'ms';
+      var decimals = step === undefined ? (value < 10 ? 2 : 1) : (step < 0.1 ? 2 : step < 1 ? 1 : 0);
+      return value.toFixed(decimals) + 's';
+    }
+    function niceStep(range, target) {
+      var raw = range / target;
+      var power = Math.pow(10, Math.floor(Math.log10(raw)));
+      var steps = [1, 2, 5, 10];
+      for (var i = 0; i < steps.length; i++) if (raw <= steps[i] * power) return steps[i] * power;
+      return 10 * power;
+    }
+    function packLanes(rows) {
+      // Guloso: cada teste vai para a primeira raia livre no seu início. Os
+      // 10 ms de tolerância absorvem o arredondamento dos horários do Robot.
+      var ends = [];
+      var lanes = [];
+      rows.forEach(function (row) {
+        var lane = 0;
+        while (lane < ends.length && ends[lane] > row.start + 0.01) lane++;
+        ends[lane] = row.start + row.elapsed;
+        (lanes[lane] = lanes[lane] || []).push(row);
+      });
+      return lanes;
+    }
+    function busyTime(rows) {
+      var total = 0, curStart = null, curEnd = null;
+      rows.forEach(function (row) {
+        var end = row.start + row.elapsed;
+        if (curEnd === null || row.start > curEnd) {
+          if (curEnd !== null) total += curEnd - curStart;
+          curStart = row.start; curEnd = end;
+        } else if (end > curEnd) {
+          curEnd = end;
+        }
+      });
+      if (curEnd !== null) total += curEnd - curStart;
+      return total;
+    }
+
     function drawTimeline() {
       var container = document.getElementById('timelineChart');
       var data = extrasData.timeline || {};
-      var rows = data.rows || [];
+      var rows = (data.rows || []).slice().sort(function (a, b) { return a.start - b.start; });
       if (timelineDrawn || !container || !rows.length) return;
       timelineDrawn = true;
-      var total = data.total_s || 1;
-      var rowHeight = 16, labelWidth = 280, chartWidth = 860, top = 22;
-      var height = top + rows.length * rowHeight + 8;
-      var svg = svgNode('svg', {
-        viewBox: '0 0 ' + (labelWidth + chartWidth + 30) + ' ' + height,
-        role: 'img',
-        'aria-label': 'Linha do tempo com ' + rows.length + ' testes em ' + total.toFixed(1) + ' segundos'
+      var total = Math.max(data.total_s || 0, rows.reduce(function (max, r) { return Math.max(max, r.start + r.elapsed); }, 0), 0.001);
+      var state = { mode: 'lanes', from: 0, to: total, hidden: {} };
+      var allLanes = packLanes(rows);
+      var busy = busyTime(rows);
+      var suites = [];
+      var bySuite = {};
+      rows.forEach(function (row) {
+        if (!bySuite[row.suite]) { bySuite[row.suite] = []; suites.push(row.suite); }
+        bySuite[row.suite].push(row);
       });
-      for (var i = 0; i <= 4; i++) {
-        var x = labelWidth + chartWidth * i / 4;
-        svg.appendChild(svgNode('line', { x1: x, x2: x, y1: top - 4, y2: height, 'class': 'tl-grid' }));
-        var tick = svgNode('text', { x: x, y: 12, 'class': 'tl-axis', 'text-anchor': 'middle' });
-        tick.textContent = (total * i / 4).toFixed(1) + 's';
-        svg.appendChild(tick);
-      }
-      rows.forEach(function (row, index) {
-        var y = top + index * rowHeight;
-        var label = svgNode('text', { x: labelWidth - 8, y: y + 11, 'class': 'tl-label', 'text-anchor': 'end' });
-        label.textContent = row.name.length > 42 ? row.name.slice(0, 41) + '…' : row.name;
-        var bar = svgNode('rect', {
-          x: labelWidth + chartWidth * row.start / total,
-          y: y + 2,
-          width: Math.max(2, chartWidth * row.elapsed / total),
-          height: rowHeight - 5,
-          rx: 2,
-          'class': 'tl-bar tl-' + String(row.status).replace(' ', '_'),
-          tabindex: 0,
-          role: 'button',
-          'aria-label': row.name + ': ' + row.status + ', início em ' + row.start.toFixed(1) + 's, duração ' + row.elapsed.toFixed(2) + 's'
+
+      // Resumo
+      var counts = {};
+      rows.forEach(function (row) { counts[row.status] = (counts[row.status] || 0) + 1; });
+      var summary = el('div', 'tl-summary');
+      [['Duração total', formatSeconds(total)],
+       ['Paralelismo máximo', allLanes.length + (allLanes.length === 1 ? ' raia (sequencial)' : ' raias')],
+       ['Tempo fora dos testes', Math.max(0, Math.round(100 * (total - busy) / total)) + '%'],
+       ['Maior teste', formatSeconds(rows.reduce(function (max, r) { return Math.max(max, r.elapsed); }, 0))]
+      ].forEach(function (pair) {
+        var item = el('div', 'tl-stat');
+        item.appendChild(el('strong', '', pair[1]));
+        item.appendChild(el('small', '', pair[0]));
+        summary.appendChild(item);
+      });
+
+      // Barra de ferramentas
+      var toolbar = el('div', 'tl-toolbar');
+      var modes = el('div', 'tl-segmented');
+      modes.setAttribute('role', 'group');
+      modes.setAttribute('aria-label', 'Agrupamento da linha do tempo');
+      [['lanes', 'Raias'], ['suites', 'Por suíte']].forEach(function (pair) {
+        var button = el('button', 'tl-seg', pair[1]);
+        button.type = 'button';
+        button.dataset.mode = pair[0];
+        button.setAttribute('aria-pressed', String(state.mode === pair[0]));
+        button.addEventListener('click', function () {
+          state.mode = pair[0];
+          modes.querySelectorAll('button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.mode === state.mode)); });
+          render();
         });
-        var title = svgNode('title');
-        title.textContent = row.suite + ' › ' + row.name + '\n' + row.status + ' · início ' + row.start.toFixed(2) + 's · duração ' + row.elapsed.toFixed(2) + 's';
-        bar.appendChild(title);
-        bar.addEventListener('click', function () { revealTest(row.sid); });
-        svg.appendChild(label);
-        svg.appendChild(bar);
+        modes.appendChild(button);
       });
-      container.appendChild(svg);
+      var legend = el('div', 'tl-legend');
+      [['PASS', 'Passou'], ['FAIL', 'Falhou'], ['SKIP', 'Ignorado'], ['NOT RUN', 'Não executado']].forEach(function (pair) {
+        if (!counts[pair[0]]) return;
+        var chip = el('button', 'tl-chip tl-chip-' + pair[0].replace(' ', '_'));
+        chip.type = 'button';
+        chip.setAttribute('aria-pressed', 'true');
+        chip.title = 'Mostrar ou esmaecer os testes com status ' + pair[0];
+        chip.appendChild(el('i'));
+        chip.appendChild(document.createTextNode(pair[1] + ' ' + counts[pair[0]]));
+        chip.addEventListener('click', function () {
+          state.hidden[pair[0]] = !state.hidden[pair[0]];
+          chip.setAttribute('aria-pressed', String(!state.hidden[pair[0]]));
+          render();
+        });
+        legend.appendChild(chip);
+      });
+      var zoom = el('div', 'tl-zoom');
+      var range = el('span', 'tl-range meta');
+      function zoomButton(label, title, action) {
+        var button = el('button', 'tl-zoom-btn', label);
+        button.type = 'button';
+        button.title = title;
+        button.setAttribute('aria-label', title);
+        button.addEventListener('click', action);
+        zoom.appendChild(button);
+        return button;
+      }
+      zoomButton('−', 'Afastar', function () { zoomAt(0.5, 2); });
+      zoomButton('+', 'Aproximar', function () { zoomAt(0.5, 0.5); });
+      var fitButton = zoomButton('Ajustar', 'Mostrar a execução inteira', function () { setView(0, total); });
+      fitButton.classList.add('tl-fit');
+      zoom.appendChild(range);
+      toolbar.appendChild(modes);
+      toolbar.appendChild(legend);
+      toolbar.appendChild(zoom);
+
+      // Miniatura com a janela visível
+      var overview = el('div', 'tl-overview');
+      overview.title = 'Arraste para escolher um trecho; arraste a janela para deslocá-la';
+      var miniLanes = Math.min(allLanes.length, 6);
+      allLanes.forEach(function (lane, laneIndex) {
+        lane.forEach(function (row) {
+          var mark = el('span', 'tl-mini tl-' + String(row.status).replace(' ', '_'));
+          mark.style.left = (100 * row.start / total) + '%';
+          mark.style.width = Math.max(0.15, 100 * row.elapsed / total) + '%';
+          mark.style.top = (2 + (laneIndex % miniLanes) * (24 / miniLanes)) + 'px';
+          mark.style.height = Math.max(2, 24 / miniLanes - 1) + 'px';
+          overview.appendChild(mark);
+        });
+      });
+      var brush = el('div', 'tl-brush');
+      overview.appendChild(brush);
+
+      var axis = el('div', 'tl-axis-row');
+      var axisTrack = el('div', 'tl-axis-track');
+      axis.appendChild(el('div', 'tl-row-label'));
+      axis.appendChild(axisTrack);
+      var body = el('div', 'tl-body');
+      var tooltip = el('div', 'tl-tooltip');
+      tooltip.hidden = true;
+      tooltip.setAttribute('role', 'status');
+
+      container.replaceChildren(summary, toolbar, overview, axis, body, tooltip);
+
+      function setView(from, to) {
+        var span = Math.max(total / 2000, Math.min(total, to - from));
+        from = Math.max(0, Math.min(from, total - span));
+        state.from = from;
+        state.to = from + span;
+        render();
+      }
+      function zoomAt(ratio, factor) {
+        var span = state.to - state.from;
+        var pivot = state.from + span * ratio;
+        var next = span * factor;
+        setView(pivot - next * ratio, pivot - next * ratio + next);
+      }
+
+      function groupsForMode() {
+        if (state.mode === 'suites') {
+          return suites.map(function (suite) { return { label: suite, lanes: packLanes(bySuite[suite]) }; });
+        }
+        return allLanes.map(function (lane, index) {
+          return { label: allLanes.length === 1 ? 'Execução' : 'Raia ' + (index + 1), lanes: [lane] };
+        });
+      }
+
+      function render() {
+        var span = state.to - state.from;
+        var zoomed = span < total * 0.999;
+        fitButton.disabled = !zoomed;
+        range.textContent = zoomed ? formatSeconds(state.from, span / 6) + ' – ' + formatSeconds(state.to, span / 6) : 'Execução inteira';
+        brush.style.left = (100 * state.from / total) + '%';
+        brush.style.width = (100 * span / total) + '%';
+        brush.classList.toggle('is-full', !zoomed);
+
+        axisTrack.replaceChildren();
+        var step = niceStep(span, 6);
+        for (var tick = Math.ceil(state.from / step) * step; tick <= state.to + 1e-9; tick += step) {
+          var mark = el('span', 'tl-tick', formatSeconds(tick, step));
+          mark.style.left = (100 * (tick - state.from) / span) + '%';
+          axisTrack.appendChild(mark);
+        }
+
+        body.replaceChildren();
+        groupsForMode().forEach(function (group) {
+          var row = el('div', 'tl-row');
+          var label = el('div', 'tl-row-label', group.label);
+          label.title = group.label;
+          var tracks = el('div', 'tl-tracks');
+          for (var g = 0; g * step <= span + 1e-9; g++) {
+            var line = el('span', 'tl-gridline');
+            line.style.left = (100 * (Math.ceil(state.from / step) * step + g * step - state.from) / span) + '%';
+            tracks.appendChild(line);
+          }
+          group.lanes.forEach(function (lane) {
+            var track = el('div', 'tl-track');
+            lane.forEach(function (test) {
+              var end = test.start + test.elapsed;
+              if (end < state.from || test.start > state.to) return;
+              var bar = el('button', 'tl-bar tl-' + String(test.status).replace(' ', '_'));
+              bar.type = 'button';
+              if (state.hidden[test.status]) bar.classList.add('is-dim');
+              var left = 100 * (test.start - state.from) / span;
+              var width = 100 * test.elapsed / span;
+              bar.style.left = left + '%';
+              bar.style.width = 'max(3px, ' + width + '%)';
+              bar.setAttribute('aria-label', test.name + ': ' + test.status + ', início em ' + test.start.toFixed(2) + 's, duração ' + test.elapsed.toFixed(2) + 's');
+              if (width * track.clientWidth / 100 > 70 || width > 8) bar.appendChild(el('span', '', test.name));
+              bar.addEventListener('click', function () { revealTest(test.sid); });
+              bar.addEventListener('mouseenter', function (event) { showTooltip(test, event); });
+              bar.addEventListener('mousemove', function (event) { showTooltip(test, event); });
+              bar.addEventListener('mouseleave', hideTooltip);
+              bar.addEventListener('focus', function () { showTooltip(test, null, bar); });
+              bar.addEventListener('blur', hideTooltip);
+              track.appendChild(bar);
+            });
+            tracks.appendChild(track);
+          });
+          row.appendChild(label);
+          row.appendChild(tracks);
+          body.appendChild(row);
+        });
+      }
+
+      function showTooltip(test, event, anchor) {
+        tooltip.replaceChildren(
+          el('strong', '', test.name),
+          el('span', 'meta', test.suite),
+          el('span', 'tl-tip-line', test.status + ' · início ' + test.start.toFixed(2) + 's · duração ' + test.elapsed.toFixed(2) + 's'),
+          el('span', 'meta', 'Clique para abrir na árvore')
+        );
+        tooltip.hidden = false;
+        var box = container.getBoundingClientRect();
+        var x, y;
+        if (event) { x = event.clientX - box.left + 14; y = event.clientY - box.top + 14; }
+        else { var r = anchor.getBoundingClientRect(); x = r.left - box.left; y = r.bottom - box.top + 6; }
+        x = Math.min(x, box.width - tooltip.offsetWidth - 4);
+        tooltip.style.left = Math.max(0, x) + 'px';
+        tooltip.style.top = y + 'px';
+      }
+      function hideTooltip() { tooltip.hidden = true; }
+
+      // Ctrl/⌘ + roda: zoom na posição do mouse (a roda sozinha continua rolando a página).
+      body.addEventListener('wheel', function (event) {
+        if (!event.ctrlKey && !event.metaKey) return;
+        event.preventDefault();
+        var track = body.querySelector('.tl-tracks');
+        if (!track) return;
+        var rect = track.getBoundingClientRect();
+        var ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+        zoomAt(ratio, event.deltaY > 0 ? 1.25 : 0.8);
+      }, { passive: false });
+
+      // Arrastar no gráfico desloca a janela.
+      var pan = null;
+      body.addEventListener('pointerdown', function (event) {
+        if (event.button !== 0 || state.to - state.from >= total * 0.999) return;
+        var track = body.querySelector('.tl-tracks');
+        if (!track || event.clientX < track.getBoundingClientRect().left) return;
+        pan = { x: event.clientX, from: state.from, width: track.getBoundingClientRect().width, moved: false };
+      });
+      window.addEventListener('pointermove', function (event) {
+        if (!pan) return;
+        var dx = event.clientX - pan.x;
+        if (Math.abs(dx) > 3) pan.moved = true;
+        if (!pan.moved) return;
+        body.classList.add('is-panning');
+        hideTooltip();
+        var span = state.to - state.from;
+        setView(pan.from - dx / pan.width * span, pan.from - dx / pan.width * span + span);
+      });
+      window.addEventListener('pointerup', function () {
+        if (pan && pan.moved) {
+          // Evita que o fim do arraste abra o teste sob o cursor.
+          var swallow = function (event) { event.stopPropagation(); event.preventDefault(); };
+          body.addEventListener('click', swallow, true);
+          setTimeout(function () { body.removeEventListener('click', swallow, true); }, 0);
+        }
+        pan = null;
+        body.classList.remove('is-panning');
+      });
+
+      // Miniatura: arrastar fora da janela seleciona um trecho; dentro, move a janela.
+      var pick = null;
+      overview.addEventListener('pointerdown', function (event) {
+        if (event.button !== 0) return;
+        var rect = overview.getBoundingClientRect();
+        var at = total * (event.clientX - rect.left) / rect.width;
+        var inside = at >= state.from && at <= state.to && state.to - state.from < total * 0.999;
+        pick = { rect: rect, start: at, move: inside, from: state.from };
+        overview.setPointerCapture(event.pointerId);
+        event.preventDefault();
+      });
+      overview.addEventListener('pointermove', function (event) {
+        if (!pick) return;
+        var at = total * Math.min(1, Math.max(0, (event.clientX - pick.rect.left) / pick.rect.width));
+        if (pick.move) {
+          var span = state.to - state.from;
+          setView(pick.from + at - pick.start, pick.from + at - pick.start + span);
+        } else if (Math.abs(at - pick.start) > total / 400) {
+          setView(Math.min(at, pick.start), Math.max(at, pick.start));
+        }
+      });
+      overview.addEventListener('pointerup', function (event) {
+        if (pick && !pick.move) {
+          var at = total * Math.min(1, Math.max(0, (event.clientX - pick.rect.left) / pick.rect.width));
+          if (Math.abs(at - pick.start) <= total / 400) {
+            // Clique simples: centraliza a janela atual nesse ponto.
+            var span = state.to - state.from;
+            if (span < total * 0.999) setView(at - span / 2, at + span / 2);
+          }
+        }
+        pick = null;
+      });
+      body.addEventListener('dblclick', function () { setView(0, total); });
+
+      render();
+      if (window.ResizeObserver) {
+        var lastWidth = container.clientWidth;
+        new ResizeObserver(function () {
+          if (container.clientWidth !== lastWidth) { lastWidth = container.clientWidth; render(); }
+        }).observe(container);
+      }
     }
     var timelineSection = document.getElementById('timelineSection');
     if (timelineSection) {

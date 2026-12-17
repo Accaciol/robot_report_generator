@@ -190,6 +190,10 @@ class TestReportInsights(SampleMixin, unittest.TestCase):
         self.assertNotIn("Arquivos originais", html)
         # Conteúdo do log continua escapado.
         self.assertNotIn("<b>carrinho</b>", html)
+        # Botões dentro do título da árvore precisam deixar o clique chegar ao
+        # tratador global (histórico, copiar link); a árvore ignora esses cliques.
+        self.assertNotIn('onclick="event.stopPropagation()"', html)
+        self.assertIn('onclick="toggleNode(this, event)"', html)
 
 
 class TestReportCache(unittest.TestCase):

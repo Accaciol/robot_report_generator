@@ -11,10 +11,11 @@ import re
 from statistics import median
 from typing import Any, Iterable
 
-from core.quality_insights import critical_tags, failure_signature
+from core.quality_insights import (HEALTH_LABELS, critical_tags, failure_signature,
+                                   health_thresholds)
 from models import HistoryEntry, KeywordResult, ReportData, Status, SuiteResult, TestResult
 
-MAX_TIMELINE_TESTS = 400
+MAX_TIMELINE_TESTS = 2000
 MAX_LOG_HIGHLIGHTS = 100
 MAX_EXPORT_MESSAGE = 1000
 ANOMALY_MIN_RUNS = 3
@@ -362,6 +363,28 @@ def executive_summary(
     return sentences
 
 
+def headline(data: ReportData) -> dict[str, str]:
+    """Overall status shown at the top of the report.
+
+    Uses the catalog health when available; otherwise the pass rate against
+    the same thresholds (any failure is at least "Atenção").
+    """
+    health = (data.insights or {}).get("health") if data.insights else None
+    if health and health.get("status") in HEALTH_LABELS:
+        return {"status": health["status"], "label": health["label"]}
+    limits = health_thresholds()
+    rate = data.stats.pass_rate
+    if not data.stats.total:
+        status = "stale"
+    elif rate < limits["critical_rate"]:
+        status = "critical"
+    elif rate < limits["warning_rate"] or data.stats.failed:
+        status = "warning"
+    else:
+        status = "healthy"
+    return {"status": status, "label": HEALTH_LABELS[status]}
+
+
 def build(data: ReportData) -> dict[str, Any]:
     """Everything the template needs beyond ReportData itself."""
     tests = list(iter_tests(data.suites))
@@ -373,6 +396,7 @@ def build(data: ReportData) -> dict[str, Any]:
                   for test in tests if test.status == Status.FAIL}
     skipped = [test for test in tests if test.status == Status.SKIP]
     return {
+        "headline": headline(data),
         "summary": executive_summary(data, features, anomalies),
         "features": features,
         "anomalies": anomalies,
