@@ -145,6 +145,42 @@ def _archive_directory(source: Path, archive: Path) -> None:
                 bundle.write(path, path.relative_to(source).as_posix())
 
 
+UNKNOWN_VERSION = "não informada"
+
+
+def xml_execution_metadata(parser: RobotOutputParser) -> tuple[dict[str, str], list[str]]:
+    """Validate traceability read from the output.xml Metadata, field by field.
+
+    A bad value written by a test suite (for example a build link that is not
+    http/https) is dropped with a warning instead of blocking the import.
+    """
+    accepted: dict[str, str] = {}
+    warnings: list[str] = []
+    for key, value in parser.execution_metadata.items():
+        try:
+            accepted.update(SQLiteStore.clean_execution_metadata({key: value}))
+        except ValueError as exc:
+            warnings.append(f"Metadata do output.xml ignorado: {exc}")
+    return accepted, warnings
+
+
+def merge_execution_metadata(
+    parser: RobotOutputParser,
+    explicit: dict[str, str] | None,
+) -> dict[str, str]:
+    """Values given by the user or pipeline win over the output.xml Metadata."""
+    from_xml, _ = xml_execution_metadata(parser)
+    return {**from_xml, **{key: value for key, value in (explicit or {}).items() if value}}
+
+
+def resolve_system_version(parser: RobotOutputParser, given: str | None) -> str:
+    """Use the given version, then the output.xml Metadata, then the placeholder."""
+    text = (given or "").strip()
+    if text and text != UNKNOWN_VERSION:
+        return text
+    return parser.product_version or text or UNKNOWN_VERSION
+
+
 def _execution_fingerprint(output_xml: Path) -> str:
     """Use the XML content as a stable deduplication key for a run."""
     return hashlib.sha256(output_xml.read_bytes()).hexdigest()
@@ -217,10 +253,19 @@ class ImportService:
                 self.pending[upload_id] = prepared
                 files = [path for path in results_dir.rglob("*") if path.is_file()]
                 evidence_count = sum(path.name != "output.xml" for path in files)
+                metadata, metadata_warnings = xml_execution_metadata(parser)
+                started = parser.execution_start
                 return {
                     "upload_id": upload_id,
-                    "execution_date": parser.execution_start,
+                    # ISO local (sem fuso), como o Robot grava; o JSON padrão do
+                    # Flask usaria o formato RFC 1123, que a tela não reconhece.
+                    "execution_date": started.isoformat(timespec="seconds")
+                    if isinstance(started, datetime) else started,
                     **parser.system_metadata,
+                    # O que veio do Metadata do Robot, para a tela pular campos.
+                    "system_from_metadata": parser.system_metadata_explicit,
+                    "system_version": parser.product_version,
+                    "execution_metadata": metadata,
                     "archive_members": len(files),
                     "evidence_files": evidence_count,
                     "output_xml": "output.xml",
@@ -228,7 +273,7 @@ class ImportService:
                     "passed": stats.passed,
                     "failed": stats.failed,
                     "skipped": stats.skipped,
-                    "errors": parser.errors,
+                    "errors": [*parser.errors, *metadata_warnings],
                 }
             except Exception:
                 shutil.rmtree(stage, ignore_errors=True)
@@ -254,6 +299,8 @@ class ImportService:
                     "Informe a data e hora da execução; o XML não contém essa informação."
                 )
             suites, stats = prepared.parser.parse()
+            system_version = resolve_system_version(prepared.parser, system_version)
+            metadata = merge_execution_metadata(prepared.parser, metadata)
             execution_id = _execution_fingerprint(prepared.results_dir / "output.xml")
             try:
                 inserted, history = self.store.add_execution(
@@ -344,6 +391,8 @@ class ImportService:
                 raise ValueError(
                     "Informe a data e hora da execução; o XML não contém essa informação."
                 )
+            system_version = resolve_system_version(parser, system_version)
+            metadata = merge_execution_metadata(parser, metadata)
             execution_id = _execution_fingerprint(results_dir / "output.xml")
             inserted, history = self.store.add_execution(
                 system_id,

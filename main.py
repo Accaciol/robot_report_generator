@@ -12,13 +12,18 @@ from datetime import datetime
 from pathlib import Path
 
 from core.history_manager import HistoryManager
-from core.import_service import ImportService, extract_archive
+from core.import_service import (
+    ImportService, extract_archive, merge_execution_metadata, resolve_system_version,
+)
 from core.pdf_summary import build_summary
 from core.report_renderer import ReportRenderer
 from core.sqlite_store import SQLiteStore, default_database_path
 from core.webhook_notifier import notify_if_configured
 from core.xml_parser import RobotOutputParser
 from models import EXECUTION_METADATA_FIELDS, ReportData
+
+DEFAULT_SYSTEM_ID = "robot-tests"
+DEFAULT_SYSTEM_NAME = "Robot Tests"
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger("robot_report_generator")
@@ -40,9 +45,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--report", default="local-data/reports/relatorio.html",
                         help="Caminho do relatório HTML final")
     parser.add_argument("--summary-json", help=argparse.SUPPRESS)
-    parser.add_argument("--system-id", default="robot-tests", help="Identificador do sistema no catálogo")
-    parser.add_argument("--system-name", default="Robot Tests", help="Nome exibido do sistema")
-    parser.add_argument("--system-version", default="não informada", help="Versão do produto testado")
+    parser.add_argument("--system-id", help="Identificador do sistema no catálogo; por padrão, usa o "
+                        "Metadata 'System Id' (ou 'System') do output.xml, senão robot-tests")
+    parser.add_argument("--system-name", help="Nome exibido do sistema; por padrão, usa o Metadata "
+                        "'System' do output.xml, senão Robot Tests")
+    parser.add_argument("--system-version", help="Versão do produto testado; por padrão, usa o Metadata "
+                        "'Version' do output.xml, senão 'não informada'")
     parser.add_argument("--execution-date", help="Data/hora ISO da execução; por padrão, usa o output.xml")
     parser.add_argument("--archive-zip", help=argparse.SUPPRESS)
     traceability = parser.add_argument_group("rastreabilidade da execução (opcional)")
@@ -91,6 +99,20 @@ def execution_metadata(args: argparse.Namespace) -> dict[str, str]:
         for field in EXECUTION_METADATA_FIELDS
         if getattr(args, field, None) and str(getattr(args, field)).strip()
     }
+
+
+def _apply_xml_defaults(args: argparse.Namespace, parser: RobotOutputParser) -> None:
+    """Fill options left out on the command line from the output.xml Metadata.
+
+    The system only comes from the XML when the suite declares ``System`` or
+    ``System Id``: the root suite name alone is too weak to pick a catalog entry.
+    """
+    if parser.system_metadata_explicit:
+        args.system_id = args.system_id or parser.system_metadata["system_id"]
+        args.system_name = args.system_name or parser.system_metadata["system_name"]
+    args.system_id = args.system_id or DEFAULT_SYSTEM_ID
+    args.system_name = args.system_name or DEFAULT_SYSTEM_NAME
+    args.system_version = resolve_system_version(parser, args.system_version)
 
 
 def _history_for_report(store: SQLiteStore, system_id: str) -> list:
@@ -163,6 +185,7 @@ def _run(args: argparse.Namespace) -> int:
         return 1
     for error in parser.errors:
         logger.warning("Aviso de parsing (não fatal): %s", error)
+    _apply_xml_defaults(args, parser)
 
     digest = hashlib.sha256(output_xml.read_bytes()).hexdigest()
     history = _history_for_report(store, args.system_id)
@@ -230,7 +253,7 @@ def _run(args: argparse.Namespace) -> int:
         failure_classifications=failure_classifications,
         issue_url_pattern=args.issue_url,
         detailed_execution_id=execution_id if not args.no_history else None,
-        execution_metadata=execution_metadata(args),
+        execution_metadata=merge_execution_metadata(parser, execution_metadata(args)),
     )
     out_path = ReportRenderer(base_dir=artifact_dir,
                               embed_artifacts=not args.no_embed_artifacts).render(report_data, args.report)

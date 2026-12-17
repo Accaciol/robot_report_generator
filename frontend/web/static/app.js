@@ -20,6 +20,9 @@ let lastErrors = '';
 let refreshedRun = null;
 let systems = [];
 let loadedHistory = [];
+let previewResult = null;
+// O identificador acompanha o nome do novo sistema até o usuário editá-lo.
+let systemIdEdited = false;
 
 function readSessionToken() {
   const fragment = new URLSearchParams(location.hash.slice(1));
@@ -57,7 +60,8 @@ function updateControls() {
   const disabled = !connected || active || submitting || stopped;
 
   $('configuration').disabled = disabled;
-  $('preview').disabled = disabled || !$('zip-file').files.length;
+  $('zip-file').disabled = disabled;
+  $('drop-zone').classList.toggle('is-busy', disabled);
   $('import').disabled = disabled || !uploadId;
   $('cancel').disabled = !active || stopped;
   $('shutdown').disabled = !connected || stopped;
@@ -73,17 +77,103 @@ function dateInput(value) {
   return `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}`;
 }
 
+function slugify(value) {
+  return value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+function selectedSystem() {
+  return systems.find((system) => system.id === $('system-select').value) || null;
+}
+
 function applySystemSuggestion(result) {
   const suggestedId = result.system_id || '';
   const suggestedName = result.system_name || '';
   const match = systems.find((system) => system.id === suggestedId) ||
-    (!suggestedId && systems.find((system) => (
+    systems.find((system) => (
       suggestedName && system.name.trim().toLocaleLowerCase() === suggestedName.trim().toLocaleLowerCase()
-    )));
+    ));
 
   $('system-select').value = match?.id || '';
   $('system-id').value = match?.id || suggestedId;
   $('system-name').value = match?.name || suggestedName;
+  systemIdEdited = false;
+  return match || null;
+}
+
+function syncSystemFields() {
+  const system = selectedSystem();
+  $('new-system-fields').hidden = Boolean(system);
+  $('system-id').disabled = Boolean(system);
+  if (system) {
+    $('system-id').value = system.id;
+    $('system-name').value = system.name;
+  }
+  const last = system?.system_version && system.system_version !== 'não informada' ? system.system_version : '';
+  $('system-version').placeholder = last ? `ex.: ${last}` : 'ex.: 2.4.1';
+  $('version-hint').textContent = last ? `Última versão importada deste sistema: ${last}` : '';
+}
+
+function addFact(label, value) {
+  if (!value) return;
+  const item = document.createElement('li');
+  const key = document.createElement('b');
+  key.textContent = label;
+  item.append(key, document.createTextNode(value));
+  $('card-facts').append(item);
+}
+
+// Mantém o cartão de confirmação em sintonia com os campos editáveis.
+function renderImportCard() {
+  if (!previewResult) return;
+  const result = previewResult;
+  const system = selectedSystem();
+  const name = system?.name || $('system-name').value.trim() || 'Sistema não identificado';
+  const version = $('system-version').value.trim();
+
+  $('card-system').textContent = name;
+  $('card-version').textContent = version ? `v${version}` : 'sem versão';
+  $('card-version').classList.toggle('is-missing', !version);
+
+  const run = $('card-run');
+  run.replaceChildren(document.createTextNode(`${result.total} cenários · ${result.passed} aprovados`));
+  if (result.failed) {
+    const failed = document.createElement('span');
+    failed.className = 'fail';
+    failed.textContent = ` · ${result.failed} falharam`;
+    run.append(failed);
+  }
+  if (result.skipped) run.append(document.createTextNode(` · ${result.skipped} ignorados`));
+
+  $('card-facts').replaceChildren();
+  const date = $('execution-date').value;
+  addFact('Executado em', date ? new Date(date).toLocaleString('pt-BR', {dateStyle: 'short', timeStyle: 'short'}) : 'sem data');
+  addFact('Sistema', system ? 'já cadastrado' : `novo · ${$('system-id').value || '—'}`);
+  const metadata = result.execution_metadata || {};
+  addFact('Ambiente', metadata.environment);
+  addFact('Branch', metadata.branch);
+  addFact('Commit', metadata.commit ? metadata.commit.slice(0, 10) : '');
+  addFact('Build', metadata.build_id);
+  addFact('Por', metadata.triggered_by);
+  addFact('Evidências', String(result.evidence_files));
+
+  const missing = [];
+  if (!system && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test($('system-id').value)) missing.push('sistema');
+  if (!version) missing.push('versão');
+  if (!date) missing.push('data');
+  $('edit-reason').textContent = missing.length ? `· falta ${missing.join(', ')}` : '';
+  return missing;
+}
+
+function resetImportCard() {
+  previewResult = null;
+  uploadId = null;
+  $('import-card').hidden = true;
+  $('import-edit').open = false;
+  $('preview-details').hidden = true;
+  $('drop-zone').classList.remove('is-compact');
+  $('drop-title').textContent = 'Arraste o ZIP dos resultados aqui';
+  $('zip-file').value = '';
 }
 
 async function refreshSystems(preferredId = '') {
@@ -124,9 +214,11 @@ async function previewUpload() {
 
   submitting = true;
   uploadId = null;
+  previewResult = null;
+  $('import-card').hidden = true;
   updateControls();
   notice('');
-  $('preview-status').textContent = 'Enviando e analisando ZIP…';
+  $('preview-status').textContent = `Analisando ${file.name}…`;
 
   try {
     const form = new FormData();
@@ -141,46 +233,59 @@ async function previewUpload() {
     if (!response.ok) throw new Error(result.error || 'Falha ao analisar ZIP.');
 
     uploadId = result.upload_id;
-    $('preview-status').textContent = (
-      `${result.total} cenários · ${result.passed} aprovados · ` +
-      `${result.failed} falharam · ${result.skipped} ignorados`
-    );
-    $('preview-details').hidden = false;
-    $('preview-details').textContent = (
-      `ZIP válido · ${result.output_xml || 'output.xml'} encontrado · ` +
-      `${result.archive_members} arquivos no total · ${result.evidence_files} evidência(s).` +
-      (result.errors?.length ? ` Avisos: ${result.errors.join(' · ')}` : '')
-    );
-    applySystemSuggestion(result);
+    previewResult = result;
+    $('preview-status').textContent = '';
+    $('drop-zone').classList.add('is-compact');
+    $('drop-title').textContent = file.name;
 
-    if (result.execution_date) {
-      $('execution-date').value = dateInput(result.execution_date);
-    }
+    const match = applySystemSuggestion(result);
+    syncSystemFields();
+    $('system-version').value = result.system_version || '';
+    $('execution-date').value = dateInput(result.execution_date);
+
+    const warnings = result.errors || [];
+    $('preview-details').hidden = !warnings.length;
+    $('preview-details').textContent = warnings.length ? `Avisos: ${warnings.join(' · ')}` : '';
+
+    $('import-card').hidden = false;
+    const missing = renderImportCard();
+    // Só abre a edição quando falta algo ou o sistema foi apenas deduzido do nome da suíte.
+    $('import-edit').open = missing.length > 0 || (!match && !result.system_from_metadata);
   } catch (error) {
     $('preview-status').textContent = '';
+    resetImportCard();
     notice(error.message);
   } finally {
     submitting = false;
     updateControls();
   }
+  // Depois de reabilitar os controles: foco no próximo passo útil.
+  if (previewResult) {
+    if (!$('import-edit').open) $('import').focus();
+    else if (!$('system-version').value) $('system-version').focus();
+  }
 }
 
 async function importExecution() {
-  const id = $('system-id').value.trim();
-  const name = $('system-name').value.trim();
+  const system = selectedSystem();
+  const id = system?.id || $('system-id').value.trim();
+  const name = system?.name || $('system-name').value.trim();
   const version = $('system-version').value.trim();
 
+  const fail = (message, field) => {
+    $('import-edit').open = true;
+    notice(message);
+    $(field).focus();
+  };
+  if (!name) return fail('Informe o nome do sistema.', 'system-name');
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) {
-    notice('Informe um identificador válido para o sistema.');
-    return;
+    $('import-edit').querySelector('.advanced').open = true;
+    return fail('Informe um identificador válido para o sistema.', 'system-id');
   }
-  if (!name || !version) {
-    notice('Informe o nome e a versão do produto.');
-    return;
-  }
+  if (!version) return fail('Informe a versão do produto.', 'system-version');
   if (!$('execution-date').value) {
-    notice('Informe a data e hora da execução.');
-    return;
+    $('import-edit').querySelector('.advanced').open = true;
+    return fail('Informe a data e hora da execução.', 'execution-date');
   }
 
   submitting = true;
@@ -197,7 +302,7 @@ async function importExecution() {
     });
     runId = result.run_id;
     active = true;
-    uploadId = null;
+    resetImportCard();
     $('summary').textContent = 'Importação iniciada…';
   } catch (error) {
     notice(error.message);
@@ -277,7 +382,7 @@ function renderJobs(items) {
 function updateRunSummary(data, completedCount) {
   if (!data.run_id) {
     $('summary').textContent = 'Pronto para importar';
-    $('detail').textContent = 'Selecione o ZIP e clique em “Enviar e analisar ZIP” para continuar.';
+    $('detail').textContent = 'Arraste ou escolha o ZIP dos resultados para começar.';
     return;
   }
 
@@ -476,17 +581,42 @@ async function initialize() {
 }
 
 $('system-select').onchange = () => {
-  const system = systems.find((item) => item.id === $('system-select').value);
-  $('system-id').value = system?.id || '';
-  $('system-name').value = system?.name || '';
+  if (!selectedSystem()) {
+    $('system-name').value = '';
+    $('system-id').value = '';
+    systemIdEdited = false;
+  }
+  syncSystemFields();
+  renderImportCard();
 };
-$('preview').onclick = previewUpload;
-$('zip-file').onchange = () => {
-  uploadId = null;
-  $('preview-status').textContent = '';
-  $('preview-details').hidden = true;
-  updateControls();
+$('system-name').oninput = () => {
+  if (!systemIdEdited) $('system-id').value = slugify($('system-name').value);
+  renderImportCard();
 };
+$('system-id').oninput = () => {
+  systemIdEdited = true;
+  renderImportCard();
+};
+$('system-version').oninput = renderImportCard;
+$('execution-date').oninput = renderImportCard;
+$('zip-file').onchange = previewUpload;
+$('change-file').onclick = () => $('zip-file').click();
+['dragenter', 'dragover'].forEach((type) => $('drop-zone').addEventListener(type, (event) => {
+  event.preventDefault();
+  if (!$('zip-file').disabled) $('drop-zone').classList.add('is-dragging');
+}));
+['dragleave', 'drop'].forEach((type) => $('drop-zone').addEventListener(type, (event) => {
+  event.preventDefault();
+  $('drop-zone').classList.remove('is-dragging');
+}));
+$('drop-zone').addEventListener('drop', (event) => {
+  const file = event.dataTransfer?.files?.[0];
+  if (!file || $('zip-file').disabled) return;
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  $('zip-file').files = transfer.files;
+  previewUpload();
+});
 $('import').onclick = importExecution;
 $('cancel').onclick = async () => {
   try {

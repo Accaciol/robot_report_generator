@@ -3,9 +3,30 @@
 <body><header><div class="brand"><span class="mark" aria-hidden="true">R</span><div>Robot Reports<small>GERADOR LOCAL</small></div></div><button id="shutdown" class="quiet">Encerrar</button></header><main>
 <div class="intro"><span class="eyebrow">DO RESULTADO À VISÃO COMPLETA</span><h1>Seus testes, em perspectiva.</h1><p>Importe execuções Robot Framework e atualize um relatório fixo, pronto para compartilhar.</p></div><div id="notice" role="alert" hidden></div>
 <fieldset id="configuration" disabled><legend class="sr-only">Importação</legend><div class="layout">
-<section class="panel"><span class="step">01 / ENTRADA</span><h2>Importar execução</h2><p class="hint">Envie um ZIP com output.xml na raiz ou dentro de uma única pasta. Os anexos e evidências também são armazenados.</p><label for="zip-file">Arquivo ZIP (até 500 MiB)</label><input id="zip-file" type="file" accept=".zip,application/zip"><button id="preview" class="secondary">Enviar e analisar ZIP</button><p id="preview-status" role="status"></p><div id="preview-details" hidden></div>
-<label for="system-select">Sistema</label><select id="system-select"><option value="">Novo sistema</option></select><label for="system-id">Identificador (minúsculas, números e hífens)</label><input id="system-id" placeholder="portal-cliente" autocomplete="off"><label for="system-name">Nome do sistema</label><input id="system-name" placeholder="Portal do cliente" autocomplete="off"><label for="system-version">Versão do produto</label><input id="system-version" placeholder="2.4.1" autocomplete="off"><p class="hint">O nome e o identificador são sugeridos pelo output.xml; confirme-os antes de importar. A versão do produto é informada por você.</p><label for="execution-date">Data e hora da execução</label><input id="execution-date" type="datetime-local"></section>
-<section class="panel"><span class="step">02 / RELATÓRIO</span><h2>Relatório compartilhado</h2><p class="hint">Os dados são armazenados no SQLite. O relatório usa um link fixo e mostra a versão mais recente quando alguém o abre.</p><a class="primary share-link" href="/public" target="_blank" rel="noopener noreferrer">Abrir relatório público <span aria-hidden="true">↗</span></a><a class="secondary share-link" href="/public#export-pdf" target="_blank" rel="noopener noreferrer" style="margin-top: 8px;">📄 Gerar relatório PDF customizado <span aria-hidden="true">↗</span></a><p class="hint">Banco de dados: <code id="database-path"></code></p><button id="import" class="primary" disabled>Importar execução <span aria-hidden="true">↗</span></button><hr><h3>Manutenção</h3><div class="maintenance-actions"><button id="cleanup-artifacts" class="secondary danger">Verificar arquivos órfãos</button></div><p id="maintenance-status" role="status"></p></section>
+<section class="panel"><span class="step">01 / ENTRADA</span><h2>Importar execução</h2>
+<label id="drop-zone" class="drop-zone" for="zip-file"><input id="zip-file" class="sr-only" type="file" accept=".zip,application/zip"><strong id="drop-title">Arraste o ZIP dos resultados aqui</strong><span id="drop-hint">ou clique para escolher · output.xml na raiz ou em uma única pasta · até 500 MiB</span></label>
+<p id="preview-status" role="status"></p>
+<div id="import-card" class="import-card" hidden>
+<div class="import-card-head"><div><strong id="card-system"></strong><span id="card-version" class="card-version"></span></div><button id="change-file" type="button" class="text-button">Trocar arquivo</button></div>
+<p id="card-run" class="card-run"></p>
+<ul id="card-facts" class="card-facts"></ul>
+<p id="preview-details" class="hint" hidden></p>
+<details id="import-edit" class="import-edit"><summary>Editar dados da importação <span id="edit-reason"></span></summary>
+<label for="system-select">Sistema</label><select id="system-select"><option value="">Novo sistema</option></select>
+<div id="new-system-fields"><label for="system-name">Nome do novo sistema</label><input id="system-name" placeholder="Portal do cliente" autocomplete="off"></div>
+<label for="system-version">Versão do produto</label><input id="system-version" placeholder="ex.: 2.4.1" autocomplete="off"><p id="version-hint" class="field-hint"></p>
+<details class="advanced"><summary>Avançado</summary>
+<label for="system-id">Identificador do sistema (minúsculas, números e hífens)</label><input id="system-id" placeholder="portal-cliente" autocomplete="off"><p class="field-hint">Liga as execuções ao mesmo sistema. Gerado a partir do nome.</p>
+<label for="execution-date">Data e hora da execução</label><input id="execution-date" type="datetime-local"><p class="field-hint">Lida do output.xml.</p>
+</details>
+</details>
+<button id="import" class="primary import-button" disabled>Importar execução <span aria-hidden="true">↗</span></button>
+</div>
+<details class="metadata-help"><summary>Preencher tudo automaticamente pelo Robot</summary><p class="hint">Declare o Metadata na suíte raiz (<code>__init__.robot</code>) ou na linha de comando. A importação usa esses valores e você só precisa confirmar.</p><pre>robot --metadata System:"Portal do cliente" \
+      --metadata Version:2.4.1 \
+      --metadata Environment:homologacao Tests/</pre><p class="hint">Também são lidos <code>System Id</code>, <code>Branch</code>, <code>Commit</code>, <code>Build</code>, <code>Build URL</code> e <code>Triggered By</code>.</p></details>
+</section>
+<section class="panel"><span class="step">02 / RELATÓRIO</span><h2>Relatório compartilhado</h2><p class="hint">Os dados são armazenados no SQLite. O relatório usa um link fixo e mostra a versão mais recente quando alguém o abre.</p><a class="primary share-link" href="/public" target="_blank" rel="noopener noreferrer">Abrir relatório público <span aria-hidden="true">↗</span></a><a class="secondary share-link" href="/public#export-pdf" target="_blank" rel="noopener noreferrer">📄 Gerar relatório PDF customizado <span aria-hidden="true">↗</span></a><p class="hint">Banco de dados: <code id="database-path"></code></p><hr><h3>Manutenção</h3><div class="maintenance-actions"><button id="cleanup-artifacts" class="secondary danger">Verificar arquivos órfãos</button></div><p id="maintenance-status" role="status"></p></section>
 </div></fieldset>
 <section class="run-bar"><div><strong id="summary" role="status" aria-live="polite">Conectando…</strong><small id="detail">Os arquivos são processados neste computador.</small></div><div class="run-actions"><button id="cancel" class="secondary" disabled>Cancelar</button></div></section>
 <section class="panel results" id="results" hidden><span class="step">03 / RESULTADO</span><h2>Acompanhe a importação</h2><progress id="progress" max="1" value="0"></progress><ul id="jobs" class="queue"></ul></section>

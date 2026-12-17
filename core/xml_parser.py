@@ -348,6 +348,31 @@ class _CollectorVisitor(ResultVisitor):
             return 0.0
 
 
+# Metadata da suíte raiz (``robot --metadata Nome:valor`` ou ``Metadata`` no
+# __init__.robot) reconhecido na importação. As chaves são comparadas sem
+# acentos, maiúsculas ou pontuação: "Versão do produto" == "versao do produto".
+SYSTEM_NAME_METADATA = ("system", "system name", "sistema", "application", "application name", "aplicacao")
+SYSTEM_ID_METADATA = ("system id", "system identifier", "sistema id", "application id")
+SYSTEM_VERSION_METADATA = (
+    "version", "system version", "product version", "app version", "application version",
+    "versao", "versao do produto", "versao do sistema",
+)
+EXECUTION_METADATA_ALIASES = {
+    "branch": ("branch", "git branch", "source branch"),
+    "commit": ("commit", "git commit", "commit id", "revision", "revisao"),
+    "build_id": ("build", "build id", "build number", "pipeline run", "run id"),
+    "build_url": ("build url", "pipeline url", "run url"),
+    "environment": ("environment", "env", "ambiente"),
+    "triggered_by": ("triggered by", "executed by", "executado por", "disparado por"),
+}
+# Valores padrão comuns em __init__.robot que significam "não informado"
+# (já normalizados: "-" vira "" e "N/A" vira "n a").
+METADATA_PLACEHOLDERS = {
+    "", "n a", "na", "none", "null", "unknown", "desconhecida", "desconhecido",
+    "nao informada", "nao informado",
+}
+
+
 class RobotOutputParser:
     """Fachada pública: output.xml -> (list[SuiteResult], ExecutionStats)."""
 
@@ -357,6 +382,10 @@ class RobotOutputParser:
         self.execution_start = None
         self.environment: dict[str, str] = {}
         self.system_metadata: dict[str, str] = {}
+        # True quando System/System Id vieram do Metadata (e não do nome da suíte).
+        self.system_metadata_explicit = False
+        self.product_version = ""
+        self.execution_metadata: dict[str, str] = {}
 
     def parse(self) -> tuple[list[SuiteResult], ExecutionStats]:
         if not self.output_xml_path.exists():
@@ -380,12 +409,20 @@ class RobotOutputParser:
         # labels and fall back to the root suite name as a user-editable hint.
         raw_metadata = getattr(result.suite, "metadata", {}) or {}
         metadata = {self._metadata_key(key): str(value).strip()
-                    for key, value in raw_metadata.items() if value is not None}
-        name = self._first_metadata(metadata, "system", "system name", "application", "application name")
-        name = name or str(getattr(result.suite, "name", "") or "").strip()
-        system_id = self._first_metadata(metadata, "system id", "system identifier", "application id")
-        system_id = self._slug(system_id) if system_id else self._slug(name)
+                    for key, value in raw_metadata.items()
+                    if value is not None and self._meaningful(str(value))}
+        explicit_name = self._first_metadata(metadata, *SYSTEM_NAME_METADATA)
+        explicit_id = self._first_metadata(metadata, *SYSTEM_ID_METADATA)
+        name = explicit_name or str(getattr(result.suite, "name", "") or "").strip()
+        system_id = self._slug(explicit_id) if explicit_id else self._slug(name)
         self.system_metadata = {"system_name": name, "system_id": system_id}
+        self.system_metadata_explicit = bool(explicit_name or explicit_id)
+        self.product_version = self._first_metadata(metadata, *SYSTEM_VERSION_METADATA)
+        self.execution_metadata = {
+            field: value
+            for field, aliases in EXECUTION_METADATA_ALIASES.items()
+            if (value := self._first_metadata(metadata, *aliases))
+        }
 
         visitor = _CollectorVisitor()
         try:
@@ -422,7 +459,14 @@ class RobotOutputParser:
 
     @staticmethod
     def _metadata_key(value: object) -> str:
-        return " ".join(re.sub(r"[^a-z0-9]+", " ", str(value).casefold()).split())
+        ascii_value = unicodedata.normalize("NFKD", str(value).casefold()).encode("ascii", "ignore").decode()
+        return " ".join(re.sub(r"[^a-z0-9]+", " ", ascii_value).split())
+
+    @classmethod
+    def _meaningful(cls, value: str) -> bool:
+        """Descarta variáveis não resolvidas (``${VERSION}``) e valores padrão vazios."""
+        text = value.strip()
+        return "${" not in text and cls._metadata_key(text) not in METADATA_PLACEHOLDERS and bool(text)
 
     @classmethod
     def _first_metadata(cls, metadata: dict[str, str], *keys: str) -> str:

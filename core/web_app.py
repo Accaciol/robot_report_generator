@@ -417,7 +417,7 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
                                 {"label": label, "url": f"{base}/files/{current_id}/{name}"})
                 html = ReportRenderer(
                     directory / "results", artifact_url_prefix=prefix,
-                ).render_html(data, main_max_width=1760, links=links)
+                ).render_html(data, main_max_width=1320, links=links)
             except ValueError as exc:
                 abort(404, description=str(exc))
             report_cache.put(system_id, fingerprint, now, html)
@@ -715,21 +715,37 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         upload = request.files.get("file")
         if upload is None or not upload.filename:
             return jsonify(error="Envie o ZIP no campo 'file'."), 400
-        system_id = request.form.get("system_id", "")
-        name = request.form.get("system_name", "")
-        version = request.form.get("system_version", "")
+        system_id = request.form.get("system_id", "").strip()
+        name = request.form.get("system_name", "").strip()
+        version = request.form.get("system_version", "").strip()
+        prepared_data = None
         try:
             metadata = SQLiteStore.clean_execution_metadata({
                 key: request.form.get(key) for key in EXECUTION_METADATA_FIELDS
             })
-            SQLiteStore.validate_system_id(system_id)
-            if not name.strip() or len(name) > 200:
-                raise ValueError("Informe um nome de sistema válido (até 200 caracteres).")
-            if not version.strip() or len(version) > 200:
-                raise ValueError("Informe uma versão válida (até 200 caracteres).")
+            if system_id:
+                SQLiteStore.validate_system_id(system_id)
+            if len(name) > 200 or len(version) > 200:
+                raise ValueError("Nome e versão do sistema aceitam até 200 caracteres.")
             prepared_data = imports.prepare_upload(upload.stream, upload.filename)
+            # Campos omitidos vêm do Metadata do Robot (System, System Id, Version).
+            if prepared_data.get("system_from_metadata"):
+                system_id = system_id or prepared_data["system_id"]
+                name = name or prepared_data["system_name"]
+            version = version or prepared_data.get("system_version") or ""
+            missing = [label for label, value in (
+                ("system_id", system_id), ("system_name", name), ("system_version", version),
+            ) if not value]
+            if missing:
+                raise ValueError(
+                    f"Informe {', '.join(missing)} no formulário ou defina o Metadata "
+                    "System e Version na suíte raiz do Robot (ex.: robot --metadata "
+                    "System:\"Portal\" --metadata Version:1.0)."
+                )
+            SQLiteStore.validate_system_id(system_id)
+            if len(name) > 200 or len(version) > 200:
+                raise ValueError("Nome e versão do sistema aceitam até 200 caracteres.")
             if not prepared_data.get("execution_date"):
-                imports.discard_upload(prepared_data["upload_id"])
                 raise ValueError("O output.xml não contém a data de execução.")
             prepared = imports.consume_upload(prepared_data["upload_id"])
             source = {
@@ -737,8 +753,8 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
                 "archive_path": prepared.archive,
                 "cleanup_dir": prepared.stage_dir,
                 "system_id": system_id,
-                "name": name.strip(),
-                "system_version": version.strip(),
+                "name": name,
+                "system_version": version,
                 # The parser returns a datetime object; the normal CLI derives
                 # the canonical timestamp directly from output.xml.
                 "execution_date": None,
@@ -753,6 +769,9 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         except RuntimeError as exc:
             return jsonify(error=str(exc)), 409
         except (OSError, ValueError, TypeError) as exc:
+            if prepared_data is not None:
+                # Sem efeito se o worker já assumiu o upload.
+                imports.discard_upload(prepared_data["upload_id"])
             return jsonify(error=str(exc)), 400
 
     @app.get("/api/automation/imports/<run_id>")
