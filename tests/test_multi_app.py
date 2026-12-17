@@ -35,6 +35,13 @@ class TestMultiApp(unittest.TestCase):
         with self.assertRaises(ValueError):
             overview(systems, "invalid")
 
+        custom = overview(systems, "custom", start_date="2026-09-11", end_date="2026-09-12")
+        self.assertEqual([point["date"] for point in custom["trend"]], ["2026-09-11", "2026-09-12"])
+        with self.assertRaises(ValueError):
+            overview(systems, "custom", start_date="2026-09-15", end_date="2026-09-10")
+        with self.assertRaises(ValueError):
+            overview(systems, "custom", start_date="not-a-date")
+
     def test_site_has_separate_reports_and_private_configuration(self):
         self.catalog.import_results(make_results(self.root, 10, marker="alpha"), "alpha", "Alpha")
         self.catalog.import_results(make_results(self.root, 11, marker="beta"), "beta", "Beta")

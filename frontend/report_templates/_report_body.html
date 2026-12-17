@@ -113,7 +113,7 @@
           <tbody>
             {% for ft in flaky_tests %}
             <tr>
-              <td><strong>{{ ft.test_name }}</strong></td>
+              <td><button type="button" class="history-link-btn" data-history-test="{{ ft.stable_id }}">{{ ft.test_name }}</button></td>
               <td>{{ ft.suite_name }}</td>
               <td><span class="flaky-badge">⚡ {{ ft.flips }} oscilações</span></td>
               <td><span style="color:var(--pass);">{{ ft.pass_count }}</span></td>
@@ -144,7 +144,7 @@
           <tbody>
             {% for t in slowest_tests[:10] %}
             <tr>
-              <td><strong>{{ t.name }}</strong></td>
+              <td><button type="button" class="history-link-btn" data-history-test="{{ t.stable_id }}">{{ t.name }}</button></td>
               <td>{{ t.suite_name }}</td>
               <td><span class="badge {{ t.status.value|replace(' ', '_') }}">{{ t.status.value }}</span></td>
               <td>{{ "%.2f"|format(t.elapsed_s) }}s</td>
@@ -188,6 +188,22 @@
         <select id="versionSelect" class="version-select"></select>
         <span id="versionSummary" class="meta"></span>
       </div>
+      <div class="advanced-filters" aria-label="Filtros avançados de histórico">
+        <label class="filter-field">Data inicial
+          <input type="date" id="versionDateFrom">
+        </label>
+        <label class="filter-field">Data final
+          <input type="date" id="versionDateTo">
+        </label>
+        <label class="filter-field">Versão do produto
+          <input type="search" id="versionTextFilter" placeholder="Ex.: 2.4">
+        </label>
+        <label class="filter-field">Buscar teste ou suíte
+          <input type="search" id="versionTestSearch" placeholder="Filtrar na tabela…">
+        </label>
+        <button type="button" class="tree-control" id="clearVersionFilters">Limpar filtros</button>
+      </div>
+      <p class="meta" style="margin-top:0;">Clique no nome de qualquer teste para abrir sua linha do tempo completa.</p>
       <div class="table-responsive">
         <table>
           <thead><tr><th>Teste</th><th>Suíte</th><th>Status</th><th>Comparação</th><th>Duração</th></tr></thead>
@@ -312,6 +328,7 @@
                     <span class="toggle-icon"></span>{{ test.name }}
                   </div>
                   <div>
+                    {% if history %}<button type="button" class="inline-history-btn" data-history-test="{{ test.stable_id }}" onclick="event.stopPropagation()">📈 Histórico</button>{% endif %}
                     <span class="meta" style="font-size:12px; margin-right:6px;">{{ "%.2f"|format(test.elapsed_s) }}s</span>
                     <span class="badge {{ test.status.value|replace(' ', '_') }}">{{ test.status.value }}</span>
                   </div>
@@ -354,6 +371,14 @@
         <span class="version-context meta">Detalhes da execução atual</span>
       </div>
       <h2>Testes com Falha</h2>
+      <div class="tree-toolbar" id="failureClassificationToolbar" {% if not failure_classifications %}hidden{% endif %}>
+        <div class="filter-group" aria-label="Filtro por classificação de falha">
+          <button type="button" class="filter-btn active" data-failure-filter="ALL">Todas (<span id="failKindAll">0</span>)</button>
+          <button type="button" class="filter-btn filter-fail" data-failure-filter="regression">Regressões novas (<span id="failKindRegression">0</span>)</button>
+          <button type="button" class="filter-btn" data-failure-filter="recurrent">Recorrentes (<span id="failKindRecurrent">0</span>)</button>
+          <button type="button" class="filter-btn" data-failure-filter="new_failure">Novas falhas (<span id="failKindNew">0</span>)</button>
+        </div>
+      </div>
       <div id="historicalFailures" style="display:none;"></div>
       <div id="currentFailures">
       {% set failed_tests = [] %}
@@ -367,13 +392,22 @@
       {% endif %}
 
       {% for test in failed_tests %}
-        <div class="failure-card">
+        {% set fclass = failure_classifications.get(test.stable_id) %}
+        <div class="failure-card {% if fclass %}kind-{{ fclass.kind }}{% endif %}" data-stable-id="{{ test.stable_id }}" data-failure-kind="{{ fclass.kind if fclass else 'new_failure' }}">
           <div class="failure-header">
             <div>
-              <h3>{{ test.name }}</h3>
+              <div class="failure-title-row">
+                <h3>{{ test.name }}</h3>
+                {% if fclass %}
+                  <span class="failure-badge {{ fclass.kind }}">{{ fclass.label }}</span>
+                {% endif %}
+              </div>
               <div class="meta">Suíte: {{ test.suite_name }} · Duração: {{ "%.2f"|format(test.elapsed_s) }}s</div>
             </div>
-            <button class="copy-btn" type="button" onclick="copyFailureError(this)" data-test="{{ test.name }}" data-suite="{{ test.suite_name }}" data-step="{{ test.failed_step or '' }}" data-msg="{{ test.message or '' }}">📋 Copiar Erro</button>
+            <div class="failure-header-actions">
+              {% if history %}<button class="copy-btn" type="button" data-history-test="{{ test.stable_id }}">📈 Histórico</button>{% endif %}
+              <button class="copy-btn" type="button" onclick="copyFailureError(this)" data-test="{{ test.name }}" data-suite="{{ test.suite_name }}" data-step="{{ test.failed_step or '' }}" data-msg="{{ test.message or '' }}">📋 Copiar Erro</button>
+            </div>
           </div>
           {% if test.failed_step %}<div class="failure-step">Passo com falha: <span class="gherkin">{{ test.failed_step }}</span></div>{% endif %}
           <div class="failure-message">{{ test.message or "Sem mensagem de erro registrada." }}</div>
@@ -381,6 +415,7 @@
         </div>
       {% endfor %}
       </div>
+      <p id="noFailuresMatchFilter" class="meta" hidden>Nenhuma falha encontrada para a classificação selecionada.</p>
     </div>
   </section>
 
@@ -389,6 +424,41 @@
 <div class="lightbox" id="imageLightbox" role="dialog" aria-modal="true" aria-label="Screenshot ampliado" aria-hidden="true">
   <button class="lightbox-close" type="button" aria-label="Fechar imagem ampliada">&times;</button>
   <img id="lightboxImage" alt="Screenshot ampliado">
+</div>
+
+<div class="history-modal" id="testHistoryModal" role="dialog" aria-modal="true" aria-labelledby="testHistoryTitle" aria-hidden="true">
+  <div class="history-modal-dialog">
+    <div class="history-modal-header">
+      <div>
+        <h2 id="testHistoryTitle">Histórico do teste</h2>
+        <div id="testHistorySubtitle" class="meta"></div>
+      </div>
+      <button type="button" class="history-modal-close" id="closeTestHistory" aria-label="Fechar histórico">&times;</button>
+    </div>
+    <div class="advanced-filters">
+      <label class="filter-field">Data inicial
+        <input type="date" id="modalDateFrom">
+      </label>
+      <label class="filter-field">Data final
+        <input type="date" id="modalDateTo">
+      </label>
+      <label class="filter-field">Versão do produto
+        <input type="search" id="modalVersionFilter" placeholder="Ex.: 2.4">
+      </label>
+      <button type="button" class="tree-control" id="clearModalFilters">Limpar</button>
+    </div>
+    <div class="history-stats-grid" id="testHistoryStats"></div>
+    <div class="timeline-strip" id="testHistoryTimeline" aria-label="Linha do tempo de status"></div>
+    <div class="table-responsive">
+      <table>
+        <thead>
+          <tr><th>Data / Hora</th><th>Versão do Produto</th><th>Execução</th><th>Status</th><th>Duração</th></tr>
+        </thead>
+        <tbody id="testHistoryRows"></tbody>
+      </table>
+    </div>
+    <p id="testHistoryEmpty" class="meta" hidden>Nenhuma execução encontrada para este teste com os filtros aplicados.</p>
+  </div>
 </div>
 
 {% include "_report_scripts.html" %}

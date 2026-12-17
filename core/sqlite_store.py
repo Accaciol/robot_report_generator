@@ -483,6 +483,7 @@ class SQLiteStore:
             environment=environment,
             flaky_tests=HistoryManager.detect_flaky_tests(history),
             delta_stats=HistoryManager.compute_delta_stats(stats, history),
+            failure_classifications=HistoryManager.classify_failures(history),
             issue_url_pattern=issue_url,
             detailed_execution_id=current_id or "",
         )

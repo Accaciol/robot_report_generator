@@ -307,40 +307,52 @@ def collect_system_data(store: SQLiteStore, system_id: str) -> dict:
     suites = []
     failures = []
     slowest = []
+    from core.history_manager import HistoryManager
+    failure_classifications = HistoryManager.classify_failures(history)
 
+    used_detailed_xml = False
     try:
         report_data = store.report_data(metadata, history, directory, "Relatório de Testes")
-        summary = build_summary(report_data)
-        suites = summary["suites"]
-        all_tests = []
+        if report_data.suites:
+            used_detailed_xml = True
+            summary = build_summary(report_data)
+            suites = summary["suites"]
+            all_tests = []
 
-        def _gather_tests(suite: SuiteResult, parents: tuple[str, ...] = ()) -> None:
-            suite_label = " / ".join((*parents, suite.name))
-            for test in suite.tests:
-                st_val = test.status.value if hasattr(test.status, "value") else str(test.status)
-                all_tests.append({
-                    "name": test.name,
-                    "suite": suite_label,
-                    "status": st_val,
-                    "elapsed_s": float(test.elapsed_s or 0.0),
-                    "message": getattr(test, "message", "") or "",
+            def _gather_tests(suite: SuiteResult, parents: tuple[str, ...] = ()) -> None:
+                suite_label = " / ".join((*parents, suite.name))
+                for test in suite.tests:
+                    st_val = test.status.value if hasattr(test.status, "value") else str(test.status)
+                    all_tests.append({
+                        "name": test.name,
+                        "suite": suite_label,
+                        "stable_id": test.stable_id,
+                        "status": st_val,
+                        "elapsed_s": float(test.elapsed_s or 0.0),
+                        "message": getattr(test, "message", "") or "",
+                    })
+                for child in suite.suites:
+                    _gather_tests(child, (*parents, suite.name))
+
+            for s in report_data.suites:
+                _gather_tests(s)
+
+            slowest = sorted(all_tests, key=lambda t: t["elapsed_s"], reverse=True)[:10]
+            test_info_map = {(t["suite"], t["name"]): t for t in all_tests}
+            for fail in summary["failures"]:
+                t_info = test_info_map.get((fail["suite"], fail["test"]), {})
+                msg = str(t_info.get("message", ""))
+                fclass = failure_classifications.get(str(t_info.get("stable_id", "")))
+                failures.append({
+                    "suite": fail["suite"],
+                    "test": fail["test"],
+                    "message": msg[:220] if msg else "",
+                    "classification": str(fclass["label"]) if fclass else "",
                 })
-            for child in suite.suites:
-                _gather_tests(child, (*parents, suite.name))
-
-        for s in report_data.suites:
-            _gather_tests(s)
-
-        slowest = sorted(all_tests, key=lambda t: t["elapsed_s"], reverse=True)[:10]
-        test_msg_map = {(t["suite"], t["name"]): t.get("message", "") for t in all_tests}
-        for fail in summary["failures"]:
-            msg = test_msg_map.get((fail["suite"], fail["test"]), "")
-            failures.append({
-                "suite": fail["suite"],
-                "test": fail["test"],
-                "message": msg[:220] if msg else "",
-            })
     except Exception:
+        used_detailed_xml = False
+
+    if not used_detailed_xml:
         suites_dict: dict[str, dict] = {}
         snapshot_tests = []
         for snap in getattr(latest, "tests", []):
@@ -348,6 +360,7 @@ def collect_system_data(store: SQLiteStore, system_id: str) -> dict:
             st_val = snap.get("status", "PASS")
             el = float(snap.get("elapsed_s", 0.0))
             t_name = snap.get("test_name", "")
+            sid = str(snap.get("stable_id", "")) or (f"{s_name}::{t_name}" if s_name else t_name)
             if s_name not in suites_dict:
                 suites_dict[s_name] = {"name": s_name, "total": 0, "passed": 0, "failed": 0, "skipped": 0}
             suites_dict[s_name]["total"] += 1
@@ -355,7 +368,13 @@ def collect_system_data(store: SQLiteStore, system_id: str) -> dict:
                 suites_dict[s_name]["passed"] += 1
             elif st_val == "FAIL":
                 suites_dict[s_name]["failed"] += 1
-                failures.append({"suite": s_name, "test": t_name, "message": ""})
+                fclass = failure_classifications.get(sid)
+                failures.append({
+                    "suite": s_name,
+                    "test": t_name,
+                    "message": "",
+                    "classification": str(fclass["label"]) if fclass else "",
+                })
             else:
                 suites_dict[s_name]["skipped"] += 1
             snapshot_tests.append({"name": t_name, "suite": s_name, "elapsed_s": el})
@@ -735,8 +754,12 @@ def render_custom_pdf(
             if sys_item.get("failures"):
                 for failure in sys_item["failures"]:
                     msg = failure.get("message")
+                    classification = failure.get("classification")
+                    title_text = escape(str(failure["test"]))
+                    if classification:
+                        title_text += f"  [{escape(str(classification))}]"
                     cell_content = [
-                        Paragraph(escape(str(failure["test"])), failure_title),
+                        Paragraph(title_text, failure_title),
                         Paragraph(escape(str(failure["suite"])), quiet),
                     ]
                     if msg:

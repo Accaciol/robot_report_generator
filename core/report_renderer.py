@@ -137,6 +137,7 @@ class ReportRenderer:
             environment=data.environment,
             flaky_tests=data.flaky_tests,
             delta_stats=data.delta_stats,
+            failure_classifications=data.failure_classifications,
             issue_url_pattern=data.issue_url_pattern,
             chart_js_mode=chart_js_mode,
             chart_js_content=chart_js_content,

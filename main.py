@@ -16,6 +16,7 @@ from core.import_service import ImportService, extract_archive
 from core.pdf_summary import build_summary
 from core.report_renderer import ReportRenderer
 from core.sqlite_store import SQLiteStore, default_database_path
+from core.webhook_notifier import notify_if_configured
 from core.xml_parser import RobotOutputParser
 from models import ReportData
 
@@ -153,6 +154,8 @@ def _run(args: argparse.Namespace) -> int:
     selected_history = history
     system_version = args.system_version
     execution_id = digest
+    execution_date = ""
+    inserted = False
     if not args.no_history:
         try:
             source = results_dir or output_xml.parent
@@ -161,17 +164,40 @@ def _run(args: argparse.Namespace) -> int:
                 args.execution_date, archive_source=args.archive_zip,
                 output_xml=output_xml if args.output_xml else None)
             execution_id = imported["execution_id"]
+            execution_date = str(imported["execution_date"])
+            inserted = bool(imported["inserted"])
             history = imported["history"]
             index = next(i for i, entry in enumerate(history) if entry.execution_id == execution_id)
             selected_entry = history[index]
             selected_version = selected_entry.version
             system_version = selected_entry.system_version
             selected_history = history[:index + 1]
-            if not imported["inserted"]:
+            if not inserted:
                 logger.info("Execução já cadastrada para o sistema %s; histórico preservado.", args.system_id)
         except (OSError, ValueError, RuntimeError) as exc:
             logger.error("Não foi possível armazenar a execução no SQLite: %s", exc)
             return 1
+
+    flaky_tests = HistoryManager.detect_flaky_tests(selected_history)
+    delta_stats = HistoryManager.compute_delta_stats(stats, selected_history)
+    failure_classifications = HistoryManager.classify_failures(selected_history)
+
+    if inserted:
+        try:
+            if notify_if_configured(
+                system_id=args.system_id,
+                system_name=args.system_name,
+                system_version=system_version,
+                execution_id=execution_id,
+                execution_date=execution_date,
+                stats=stats,
+                delta_stats=delta_stats,
+                flaky_tests=flaky_tests,
+                failure_classifications=failure_classifications,
+            ):
+                logger.info("Notificação webhook enviada para a execução %s.", execution_id[:8])
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.warning("Não foi possível enviar notificação webhook: %s", exc)
 
     if args.no_report:
         logger.info("Execução armazenada no SQLite sem gerar arquivo HTML.")
@@ -182,8 +208,9 @@ def _run(args: argparse.Namespace) -> int:
         generated_at=datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
         errors=parser.errors, version=selected_version, system_version=system_version,
         environment=parser.environment,
-        flaky_tests=HistoryManager.detect_flaky_tests(selected_history),
-        delta_stats=HistoryManager.compute_delta_stats(stats, selected_history),
+        flaky_tests=flaky_tests,
+        delta_stats=delta_stats,
+        failure_classifications=failure_classifications,
         issue_url_pattern=args.issue_url,
         detailed_execution_id=execution_id if not args.no_history else None,
     )

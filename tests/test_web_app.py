@@ -96,6 +96,54 @@ class TestWebApp(unittest.TestCase):
             self.client.get("/public/reports/missing", base_url=ORIGIN).status_code, 404
         )
 
+    def test_public_advanced_filters_and_test_history_endpoint(self):
+        self.seed()
+        custom = self.client.get(
+            "/public/api/overview?period=custom&start_date=2026-09-01&end_date=2026-09-30&version=2.4",
+            base_url=ORIGIN,
+        )
+        self.assertEqual(custom.status_code, 200)
+        self.assertEqual(custom.json["latest"]["total"], 2)
+        self.assertEqual(custom.json["filters"]["version"], "2.4")
+        self.assertEqual(len(custom.json["trend"]), 1)
+
+        empty_version = self.client.get(
+            "/public/api/overview?period=all&version=9.9.9",
+            base_url=ORIGIN,
+        )
+        self.assertEqual(empty_version.status_code, 200)
+        self.assertEqual(empty_version.json["applications"], [])
+
+        invalid_range = self.client.get(
+            "/public/api/overview?period=custom&start_date=2026-10-20&end_date=2026-10-01",
+            base_url=ORIGIN,
+        )
+        self.assertEqual(invalid_range.status_code, 400)
+
+        test_hist = self.client.get(
+            "/public/api/systems/portal/tests/history?test=inv%C3%A1lidas",
+            base_url=ORIGIN,
+        )
+        self.assertEqual(test_hist.status_code, 200)
+        self.assertEqual(test_hist.json["system"]["id"], "portal")
+        self.assertEqual(len(test_hist.json["tests"]), 1)
+        self.assertEqual(test_hist.json["tests"][0]["last_status"], "FAIL")
+        self.assertEqual(
+            test_hist.json["tests"][0]["failure_classification"]["kind"],
+            "new_failure",
+        )
+        self.assertEqual(
+            self.client.get("/public/api/systems/unknown/tests/history", base_url=ORIGIN).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/public/api/systems/portal/tests/history?start_date=bad-date",
+                base_url=ORIGIN,
+            ).status_code,
+            400,
+        )
+
     def test_admin_history_can_remove_execution(self):
         result = self.seed()
         response = self.get("/api/history", query_string={"system_id": "portal"})

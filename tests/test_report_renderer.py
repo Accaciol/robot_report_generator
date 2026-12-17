@@ -74,6 +74,15 @@ class TestReportRenderer(unittest.TestCase):
             history=history,
             generated_at="11/09/2026 12:00:00",
             version="2026-09-10 #1",
+            failure_classifications={
+                "Feature A::Cenário com Falha": {
+                    "kind": "regression",
+                    "label": "Regressão nova",
+                    "consecutive_failures": 1,
+                    "total_failures": 1,
+                    "previous_status": "PASS",
+                }
+            },
         )
 
         renderer = ReportRenderer(base_dir=self.base_dir)
@@ -90,6 +99,10 @@ class TestReportRenderer(unittest.TestCase):
         self.assertIn("treeSearch", content)
         self.assertIn("filter-btn", content)
         self.assertIn("copyFailureError", content)
+        self.assertIn("Regressão nova", content)
+        self.assertIn("failureClassificationToolbar", content)
+        self.assertIn("testHistoryModal", content)
+        self.assertIn("versionDateFrom", content)
 
     def test_failed_replacement_preserves_existing_html(self):
         self.output_html.write_text("relatório anterior", encoding="utf-8")

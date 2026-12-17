@@ -107,6 +107,9 @@ class TestPdfSummary(unittest.TestCase):
             self.assertEqual(data[0]["name"], "Pagamentos")
             self.assertEqual(data[0]["stats"]["total"], 5)
             self.assertEqual(data[0]["stats"]["passed"], 5)
+            self.assertEqual(len(data[0]["suites"]), 1)
+            self.assertEqual(data[0]["suites"][0]["name"], "S1")
+            self.assertEqual(len(data[0]["slowest"]), 1)
 
     def test_public_api_custom_pdf_endpoint(self):
         from core.web_app import create_app
@@ -124,10 +127,10 @@ class TestPdfSummary(unittest.TestCase):
                 pass_rate=90.0,
                 version="1.0.0",
                 system_version="1.0.0",
-                tests=[{"test_name": "T1", "suite_name": "S1", "status": "FAIL", "elapsed_s": 1.2}],
+                tests=[{"stable_id": "S1::T1", "test_name": "T1", "suite_name": "S1", "status": "FAIL", "elapsed_s": 1.2}],
             )
             store.import_history_entries("checkout", "Checkout", [entry])
-            app = create_app({"DATABASE": str(db_path)})
+            app = create_app({"DATABASE": str(db_path), "PDF_RATE_LIMIT_SECONDS": 0})
             client = app.test_client()
 
             # Test GET
@@ -147,5 +150,15 @@ class TestPdfSummary(unittest.TestCase):
             self.assertEqual(res_post.mimetype, "application/pdf")
             self.assertTrue(res_post.data.startswith(b"%PDF-"))
             res_post.close()
+
+            # Rate limit ativo bloqueia segunda requisição imediata com 429
+            limited_app = create_app({"DATABASE": str(db_path), "PDF_RATE_LIMIT_SECONDS": 10})
+            limited_client = limited_app.test_client()
+            first = limited_client.get("/public/api/pdf?systems=checkout&sections=executive")
+            self.assertEqual(first.status_code, 200)
+            first.close()
+            second = limited_client.get("/public/api/pdf?systems=checkout&sections=executive")
+            self.assertEqual(second.status_code, 429)
+            second.close()
 
 

@@ -8,6 +8,10 @@ const systemsTrendChart = document.querySelector('#systems-trend-chart');
 const systemsTrendLabels = document.querySelector('#systems-trend-labels');
 const systemsTrendLegend = document.querySelector('#systems-trend-legend');
 const overviewPeriod = document.querySelector('#overview-period');
+const overviewStartDate = document.querySelector('#overview-start-date');
+const overviewEndDate = document.querySelector('#overview-end-date');
+const overviewVersion = document.querySelector('#overview-version');
+const overviewCustomDateLabels = document.querySelectorAll('.overview-custom-date');
 const systemsList = document.querySelector('#systems');
 const reportSection = document.querySelector('#report-section');
 const reportStatus = document.querySelector('#report-status');
@@ -232,14 +236,33 @@ function drawSystemsTrend(series) {
 }
 
 let overviewRequest = 0;
+function syncCustomDateVisibility() {
+  const isCustom = overviewPeriod.value === 'custom';
+  overviewCustomDateLabels.forEach((label) => { label.hidden = !isCustom; });
+}
+
 async function loadOverview(period = overviewPeriod.value) {
   const requestId = ++overviewRequest;
+  syncCustomDateVisibility();
+  const params = new URLSearchParams({period});
+  if (period === 'custom') {
+    if (overviewStartDate?.value) params.set('start_date', overviewStartDate.value);
+    if (overviewEndDate?.value) params.set('end_date', overviewEndDate.value);
+  }
+  const versionValue = overviewVersion?.value.trim();
+  if (versionValue) params.set('version', versionValue);
+
   const response = await fetch(
-    `/public/api/overview?period=${encodeURIComponent(period)}`,
+    `/public/api/overview?${params.toString()}`,
     {cache: 'no-store'}
   );
   if (!response.ok) {
-    throw new Error(`A API do resumo respondeu com HTTP ${response.status}.`);
+    let message = `HTTP ${response.status}`;
+    try {
+      const err = await response.json();
+      if (err?.error) message = err.error;
+    } catch (_) {}
+    throw new Error(`A API do resumo respondeu com ${message}.`);
   }
 
   const data = await response.json();
@@ -358,12 +381,22 @@ function openPdfModal() {
   } else {
     loadedSystems.forEach((sys) => {
       const label = document.createElement('label');
+      const checkbox = document.createElement('input');
+      const text = document.createElement('span');
+      const name = document.createElement('strong');
+      const detail = document.createElement('small');
+
       label.className = 'checkbox-item';
       const isChecked = !currentSelectedSystem || currentSelectedSystem === sys.id;
-      label.innerHTML = `
-        <input type="checkbox" name="pdf_sys" value="${sys.id}" ${isChecked ? 'checked' : ''}>
-        <span><strong>${sys.name}</strong> <small style="color:var(--muted)">· ${sys.id} (${sys.system_version || 'sem versão'})</small></span>
-      `;
+      checkbox.type = 'checkbox';
+      checkbox.name = 'pdf_sys';
+      checkbox.value = sys.id;
+      checkbox.checked = isChecked;
+      name.textContent = sys.name;
+      detail.style.color = 'var(--muted)';
+      detail.textContent = `· ${sys.id} (${sys.system_version || 'sem versão'})`;
+      text.append(name, ' ', detail);
+      label.append(checkbox, ' ', text);
       pdfSystemsContainer.appendChild(label);
     });
   }
@@ -475,11 +508,21 @@ select.addEventListener('change', () => {
   const option = select.selectedOptions[0];
   showReport(select.value, option?.textContent || '');
 });
-overviewPeriod.addEventListener('change', () => {
+function triggerOverviewReload() {
   loadOverview(overviewPeriod.value).catch((error) => {
     statusText.textContent = `Não foi possível carregar as tendências: ${error.message}`;
   });
-});
+}
+overviewPeriod.addEventListener('change', triggerOverviewReload);
+if (overviewStartDate) overviewStartDate.addEventListener('change', triggerOverviewReload);
+if (overviewEndDate) overviewEndDate.addEventListener('change', triggerOverviewReload);
+if (overviewVersion) {
+  let versionDebounce = null;
+  overviewVersion.addEventListener('input', () => {
+    clearTimeout(versionDebounce);
+    versionDebounce = setTimeout(triggerOverviewReload, 250);
+  });
+}
 document.querySelector('#refresh-page').addEventListener('click', () => location.reload());
 
 if (openPdfModalBtn) openPdfModalBtn.addEventListener('click', openPdfModal);

@@ -343,6 +343,10 @@
     });
     document.getElementById('restoreVersions').addEventListener('click', function () {
       hiddenVersions.clear();
+      if (versionDateFrom) versionDateFrom.value = '';
+      if (versionDateTo) versionDateTo.value = '';
+      if (versionTextFilter) versionTextFilter.value = '';
+      if (versionTestSearch) versionTestSearch.value = '';
       saveVisibility();
       refreshVersions();
     });
@@ -353,9 +357,54 @@
       });
     });
 
-    function visibleIndices() {
-      return history.map(function (_, index) { return index; }).filter(function (index) { return !hiddenVersions.has(index); });
+    var versionDateFrom = document.getElementById('versionDateFrom');
+    var versionDateTo = document.getElementById('versionDateTo');
+    var versionTextFilter = document.getElementById('versionTextFilter');
+    var versionTestSearch = document.getElementById('versionTestSearch');
+    var clearVersionFilters = document.getElementById('clearVersionFilters');
+    var failureFilter = 'ALL';
+
+    function matchesHistoryFilters(entry) {
+      var day = String(entry.timestamp || '').slice(0, 10);
+      var from = versionDateFrom ? versionDateFrom.value : '';
+      var to = versionDateTo ? versionDateTo.value : '';
+      var ver = versionTextFilter ? versionTextFilter.value.trim().toLowerCase() : '';
+      if (from && day < from) return false;
+      if (to && day > to) return false;
+      if (ver) {
+        var combined = (String(entry.system_version || '') + ' ' + String(entry.version || '')).toLowerCase();
+        if (combined.indexOf(ver) === -1) return false;
+      }
+      return true;
     }
+
+    function visibleIndices() {
+      return history
+        .map(function (_, index) { return index; })
+        .filter(function (index) { return !hiddenVersions.has(index) && matchesHistoryFilters(history[index]); });
+    }
+    if (versionDateFrom) versionDateFrom.addEventListener('change', refreshVersions);
+    if (versionDateTo) versionDateTo.addEventListener('change', refreshVersions);
+    if (versionTextFilter) versionTextFilter.addEventListener('input', refreshVersions);
+    if (versionTestSearch) versionTestSearch.addEventListener('input', renderVersion);
+    if (clearVersionFilters) {
+      clearVersionFilters.addEventListener('click', function () {
+        if (versionDateFrom) versionDateFrom.value = '';
+        if (versionDateTo) versionDateTo.value = '';
+        if (versionTextFilter) versionTextFilter.value = '';
+        if (versionTestSearch) versionTestSearch.value = '';
+        refreshVersions();
+      });
+    }
+    document.querySelectorAll('[data-failure-filter]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        failureFilter = btn.dataset.failureFilter || 'ALL';
+        document.querySelectorAll('[data-failure-filter]').forEach(function (item) {
+          item.classList.toggle('active', item === btn);
+        });
+        applyFailureKindFilter();
+      });
+    });
     function saveVisibility() {
       try { localStorage.setItem(storageKey, JSON.stringify(Array.from(hiddenVersions))); }
       catch (error) { canPersist = false; }
@@ -421,19 +470,120 @@
             prev = test.status;
           }
         });
-        if (flips && passed && failed) rows.push({test: tests[tests.length - 1], flips: flips, passed: passed, failed: failed, stability: Math.max(0, (1 - flips / tests.length) * 100)});
+        var effectiveRuns = passed + failed;
+        var maxTransitions = Math.max(1, effectiveRuns - 1);
+        if (flips && passed && failed) rows.push({test: tests[tests.length - 1], flips: flips, passed: passed, failed: failed, stability: Math.max(0, (1 - flips / maxTransitions) * 100)});
       });
       rows.sort(function (a, b) { return b.flips - a.flips || a.stability - b.stability; });
       var tbody = panel.querySelector('tbody');
       tbody.replaceChildren();
       rows.forEach(function (row) {
         var tr = document.createElement('tr');
-        [row.test.test_name, row.test.suite_name, row.flips, row.passed, row.failed, row.stability.toFixed(1) + '%'].forEach(function (value) {
+        var nameTd = document.createElement('td');
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'history-link-btn';
+        btn.dataset.historyTest = row.test.stable_id;
+        btn.textContent = row.test.test_name;
+        nameTd.appendChild(btn);
+        tr.appendChild(nameTd);
+        [row.test.suite_name, row.flips, row.passed, row.failed, row.stability.toFixed(1) + '%'].forEach(function (value) {
           var td = document.createElement('td'); td.textContent = value; tr.appendChild(td);
         });
         tbody.appendChild(tr);
       });
       panel.hidden = !rows.length;
+    }
+
+    function classifyFailuresFor(indices, targetIndex) {
+      var pos = indices.indexOf(targetIndex);
+      if (pos === -1) return {};
+      var target = history[targetIndex];
+      var previousSlice = indices.slice(0, pos).map(function (i) { return history[i]; });
+      var result = {};
+      (target.tests || []).forEach(function (test) {
+        if (test.status !== 'FAIL' || !test.stable_id) return;
+        var sid = test.stable_id;
+        var previousStatus = null;
+        var consecutive = 1;
+        var streakActive = true;
+        var totalFailures = 1;
+        for (var i = previousSlice.length - 1; i >= 0; i--) {
+          var found = (previousSlice[i].tests || []).find(function (item) { return item.stable_id === sid; });
+          if (!found) { streakActive = false; continue; }
+          if (previousStatus === null) previousStatus = found.status;
+          if (found.status === 'FAIL') {
+            totalFailures++;
+            if (streakActive) consecutive++;
+          } else {
+            streakActive = false;
+          }
+        }
+        var kind = consecutive >= 2 ? 'recurrent' : (previousStatus === 'PASS' ? 'regression' : 'new_failure');
+        var label = kind === 'recurrent'
+          ? ('Falha recorrente (' + consecutive + 'x seguidas)')
+          : (kind === 'regression' ? 'Regressão nova' : 'Nova falha');
+        result[sid] = { kind: kind, label: label, consecutive_failures: consecutive, total_failures: totalFailures, previous_status: previousStatus };
+      });
+      return result;
+    }
+
+    function applyFailureKindFilter() {
+      var container = currentVersion === detailedVersion ? document.getElementById('currentFailures') : document.getElementById('historicalFailures');
+      if (!container) return;
+      var cards = Array.prototype.slice.call(container.querySelectorAll('.failure-card'));
+      var visibleCount = 0;
+      cards.forEach(function (card) {
+        var kind = card.dataset.failureKind || 'new_failure';
+        var show = failureFilter === 'ALL' || kind === failureFilter;
+        card.hidden = !show;
+        if (show) visibleCount++;
+      });
+      var noMatch = document.getElementById('noFailuresMatchFilter');
+      if (noMatch) noMatch.hidden = !cards.length || visibleCount > 0;
+    }
+
+    function updateFailureClassificationUI(classifications) {
+      var toolbar = document.getElementById('failureClassificationToolbar');
+      var counts = { ALL: 0, regression: 0, recurrent: 0, new_failure: 0 };
+      Object.keys(classifications).forEach(function (sid) {
+        var kind = classifications[sid].kind || 'new_failure';
+        counts.ALL++;
+        if (counts[kind] !== undefined) counts[kind]++;
+      });
+      if (toolbar) toolbar.hidden = counts.ALL === 0;
+      var elAll = document.getElementById('failKindAll');
+      var elReg = document.getElementById('failKindRegression');
+      var elRec = document.getElementById('failKindRecurrent');
+      var elNew = document.getElementById('failKindNew');
+      if (elAll) elAll.textContent = String(counts.ALL);
+      if (elReg) elReg.textContent = String(counts.regression);
+      if (elRec) elRec.textContent = String(counts.recurrent);
+      if (elNew) elNew.textContent = String(counts.new_failure);
+
+      if (currentVersion === detailedVersion) {
+        document.querySelectorAll('#currentFailures .failure-card').forEach(function (card) {
+          var sid = card.dataset.stableId;
+          var info = classifications[sid];
+          if (!info) return;
+          card.dataset.failureKind = info.kind;
+          card.classList.remove('kind-regression', 'kind-recurrent', 'kind-new_failure');
+          card.classList.add('kind-' + info.kind);
+          var badge = card.querySelector('.failure-badge');
+          if (!badge) {
+            var titleRow = card.querySelector('.failure-title-row');
+            if (titleRow) {
+              badge = document.createElement('span');
+              titleRow.appendChild(badge);
+            }
+          }
+          if (badge) {
+            badge.className = 'failure-badge ' + info.kind;
+            badge.textContent = info.label;
+          }
+        });
+      }
+      applyFailureKindFilter();
     }
 
     function updateGlobalView() {
@@ -458,7 +608,15 @@
         slowestBody.replaceChildren();
         (selected.tests || []).slice().sort(function (a, b) { return (b.elapsed_s || 0) - (a.elapsed_s || 0); }).slice(0, 10).forEach(function (test) {
           var row = document.createElement('tr');
-          [test.test_name, test.suite_name, test.status, Number(test.elapsed_s || 0).toFixed(2) + 's'].forEach(function (value) {
+          var nameCell = document.createElement('td');
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'history-link-btn';
+          btn.dataset.historyTest = test.stable_id;
+          btn.textContent = test.test_name;
+          nameCell.appendChild(btn);
+          row.appendChild(nameCell);
+          [test.suite_name, test.status, Number(test.elapsed_s || 0).toFixed(2) + 's'].forEach(function (value) {
             var cell = document.createElement('td'); cell.textContent = value; row.appendChild(cell);
           });
           slowestBody.appendChild(row);
@@ -478,6 +636,7 @@
         reportDonutChart.update();
       }
 
+      var activeClassifications = classifyFailuresFor(visibleIndices(), currentVersion);
       document.getElementById('technicalVersionNotice').style.display = isCurrent ? 'none' : 'block';
       var currentFailures = document.getElementById('currentFailures');
       var historicalFailures = document.getElementById('historicalFailures');
@@ -490,13 +649,24 @@
           historicalFailures.textContent = 'Nenhuma falha registrada nesta versão.';
         } else {
           failedTests.forEach(function (test) {
+            var info = activeClassifications[test.stable_id] || { kind: 'new_failure', label: 'Nova falha' };
             var card = document.createElement('div');
-            card.className = 'failure-card';
-            card.innerHTML = '<h3>' + escapeHtml(test.test_name) + '</h3><div class="failure-step">Suíte: ' + escapeHtml(test.suite_name) + '</div><div class="failure-message">Detalhes da mensagem não foram persistidos para esta versão histórica.</div>';
+            card.className = 'failure-card kind-' + info.kind;
+            card.dataset.stableId = test.stable_id;
+            card.dataset.failureKind = info.kind;
+            card.innerHTML =
+              '<div class="failure-header">' +
+                '<div><div class="failure-title-row"><h3>' + escapeHtml(test.test_name) + '</h3>' +
+                '<span class="failure-badge ' + info.kind + '">' + escapeHtml(info.label) + '</span></div>' +
+                '<div class="failure-step">Suíte: ' + escapeHtml(test.suite_name) + '</div></div>' +
+                '<button class="copy-btn" type="button" data-history-test="' + escapeHtml(test.stable_id) + '">📈 Histórico</button>' +
+              '</div>' +
+              '<div class="failure-message">Detalhes da mensagem não foram persistidos para esta versão histórica.</div>';
             historicalFailures.appendChild(card);
           });
         }
       }
+      updateFailureClassificationUI(activeClassifications);
     }
 
     function renderFeatures(tests) {
@@ -527,27 +697,179 @@
       var previous = position > 0 ? history[visible[position - 1]] : null;
       var previousTests = {};
       var currentTests = {};
+      var searchTerm = versionTestSearch ? versionTestSearch.value.trim().toLowerCase() : '';
       (previous && previous.tests || []).forEach(function (test) { previousTests[test.stable_id] = test; });
       body.innerHTML = '';
       var tests = current.tests || [];
-      empty.style.display = tests.length ? 'none' : 'block';
-      summary.textContent = (current.total || 0) + ' cenários · ' + (current.pass_rate || 0) + '% de sucesso';
+      var rendered = 0;
+      summary.textContent = (current.total || 0) + ' cenários · ' + (current.pass_rate || 0) + '% de sucesso' + (current.system_version ? ' · v' + current.system_version : '');
       tests.forEach(function (test) {
         currentTests[test.stable_id] = true;
+        if (searchTerm && (String(test.test_name || '') + ' ' + String(test.suite_name || '')).toLowerCase().indexOf(searchTerm) === -1) {
+          return;
+        }
         var before = previousTests[test.stable_id];
         var comparison = before ? (before.status === test.status ? 'Mantido' : 'Status alterado') : 'Adicionado';
         var comparisonClass = comparison === 'Adicionado' ? 'status-added' : (comparison === 'Status alterado' && test.status === 'FAIL' ? 'status-regressed' : 'status-kept');
         var row = document.createElement('tr');
-        row.innerHTML = '<td>' + escapeHtml(test.test_name) + '</td><td>' + escapeHtml(test.suite_name) + '</td><td><span class="badge ' + test.status.replace(' ', '_') + '">' + test.status + '</span></td><td class="' + comparisonClass + '">' + comparison + '</td><td>' + Number(test.elapsed_s || 0).toFixed(2) + 's</td>';
+        row.innerHTML = '<td><button type="button" class="history-link-btn" data-history-test="' + escapeHtml(test.stable_id) + '">' + escapeHtml(test.test_name) + '</button></td><td>' + escapeHtml(test.suite_name) + '</td><td><span class="badge ' + test.status.replace(' ', '_') + '">' + test.status + '</span></td><td class="' + comparisonClass + '">' + comparison + '</td><td>' + Number(test.elapsed_s || 0).toFixed(2) + 's</td>';
         body.appendChild(row);
+        rendered++;
       });
       (previous && previous.tests || []).forEach(function (test) {
         if (currentTests[test.stable_id]) { return; }
+        if (searchTerm && (String(test.test_name || '') + ' ' + String(test.suite_name || '')).toLowerCase().indexOf(searchTerm) === -1) {
+          return;
+        }
         var row = document.createElement('tr');
-        row.innerHTML = '<td>' + escapeHtml(test.test_name) + '</td><td>' + escapeHtml(test.suite_name) + '</td><td><span class="badge">-</span></td><td class="status-removed">Removido</td><td>-</td>';
+        row.innerHTML = '<td><button type="button" class="history-link-btn" data-history-test="' + escapeHtml(test.stable_id) + '">' + escapeHtml(test.test_name) + '</button></td><td>' + escapeHtml(test.suite_name) + '</td><td><span class="badge">-</span></td><td class="status-removed">Removido</td><td>-</td>';
         body.appendChild(row);
+        rendered++;
+      });
+      empty.style.display = rendered ? 'none' : 'block';
+    }
+
+    // ---- Modal de Histórico Detalhado por Teste ----
+    var historyModal = document.getElementById('testHistoryModal');
+    var modalTitle = document.getElementById('testHistoryTitle');
+    var modalSubtitle = document.getElementById('testHistorySubtitle');
+    var modalDateFrom = document.getElementById('modalDateFrom');
+    var modalDateTo = document.getElementById('modalDateTo');
+    var modalVersionFilter = document.getElementById('modalVersionFilter');
+    var clearModalFilters = document.getElementById('clearModalFilters');
+    var modalStats = document.getElementById('testHistoryStats');
+    var modalTimeline = document.getElementById('testHistoryTimeline');
+    var modalRows = document.getElementById('testHistoryRows');
+    var modalEmpty = document.getElementById('testHistoryEmpty');
+    var activeHistoryStableId = null;
+
+    function renderTestHistoryModal() {
+      if (!activeHistoryStableId || !historyModal) return;
+      var from = modalDateFrom ? modalDateFrom.value : '';
+      var to = modalDateTo ? modalDateTo.value : '';
+      var ver = modalVersionFilter ? modalVersionFilter.value.trim().toLowerCase() : '';
+      var runs = [];
+      var displayName = activeHistoryStableId;
+      var displaySuite = '';
+
+      history.forEach(function (entry) {
+        var day = String(entry.timestamp || '').slice(0, 10);
+        if (from && day < from) return;
+        if (to && day > to) return;
+        if (ver) {
+          var verText = (String(entry.system_version || '') + ' ' + String(entry.version || '')).toLowerCase();
+          if (verText.indexOf(ver) === -1) return;
+        }
+        var match = (entry.tests || []).find(function (t) { return t.stable_id === activeHistoryStableId; });
+        if (match) {
+          displayName = match.test_name || displayName;
+          displaySuite = match.suite_name || displaySuite;
+          runs.push({ entry: entry, test: match });
+        }
+      });
+
+      modalTitle.textContent = displayName;
+      modalSubtitle.textContent = (displaySuite ? 'Suíte: ' + displaySuite + ' · ' : '') + 'ID: ' + activeHistoryStableId;
+
+      var passed = 0, failed = 0, skipped = 0, flips = 0, totalElapsed = 0, prevStatus = null;
+      runs.forEach(function (item) {
+        var st = item.test.status;
+        if (st === 'PASS') passed++;
+        else if (st === 'FAIL') failed++;
+        else if (st === 'SKIP') skipped++;
+        totalElapsed += Number(item.test.elapsed_s || 0);
+        if (st === 'PASS' || st === 'FAIL') {
+          if (prevStatus && prevStatus !== st) flips++;
+          prevStatus = st;
+        }
+      });
+      var effective = passed + failed;
+      var stability = effective <= 1 ? (effective === 1 ? 100 : 0) : Math.max(0, (1 - flips / (effective - 1)) * 100);
+      var avgElapsed = runs.length ? (totalElapsed / runs.length).toFixed(2) + 's' : '0.00s';
+
+      modalStats.innerHTML =
+        '<div class="history-stat-box"><strong>' + runs.length + '</strong><small>Execuções</small></div>' +
+        '<div class="history-stat-box"><strong style="color:var(--pass);">' + passed + '</strong><small>Passou</small></div>' +
+        '<div class="history-stat-box"><strong style="color:var(--fail);">' + failed + '</strong><small>Falhou</small></div>' +
+        '<div class="history-stat-box"><strong>' + flips + '</strong><small>Oscilações</small></div>' +
+        '<div class="history-stat-box"><strong>' + stability.toFixed(1) + '%</strong><small>Estabilidade</small></div>' +
+        '<div class="history-stat-box"><strong>' + avgElapsed + '</strong><small>Duração Média</small></div>';
+
+      modalTimeline.innerHTML = '';
+      modalRows.innerHTML = '';
+      modalTimeline.hidden = runs.length === 0;
+      modalEmpty.hidden = runs.length > 0;
+
+      runs.forEach(function (item) {
+        var dot = document.createElement('span');
+        var st = item.test.status || 'NOT RUN';
+        dot.className = 'timeline-dot ' + st.replace(' ', '_');
+        dot.textContent = st === 'PASS' ? 'P' : (st === 'FAIL' ? 'F' : (st === 'SKIP' ? 'S' : '-'));
+        dot.title = (item.entry.timestamp || '').replace('T', ' ') + ' · ' + (item.entry.system_version || item.entry.version || '') + ' · ' + st + ' (' + Number(item.test.elapsed_s || 0).toFixed(2) + 's)';
+        modalTimeline.appendChild(dot);
+      });
+
+      runs.slice().reverse().forEach(function (item) {
+        var tr = document.createElement('tr');
+        var st = item.test.status || 'NOT RUN';
+        tr.innerHTML =
+          '<td>' + escapeHtml(String(item.entry.timestamp || '').replace('T', ' ')) + '</td>' +
+          '<td>' + escapeHtml(item.entry.system_version || 'não informada') + '</td>' +
+          '<td>' + escapeHtml(item.entry.version || '-') + '</td>' +
+          '<td><span class="badge ' + st.replace(' ', '_') + '">' + escapeHtml(st) + '</span></td>' +
+          '<td>' + Number(item.test.elapsed_s || 0).toFixed(2) + 's</td>';
+        modalRows.appendChild(tr);
       });
     }
+
+    function openTestHistory(stableId) {
+      if (!historyModal || !stableId) return;
+      activeHistoryStableId = stableId;
+      if (modalDateFrom && versionDateFrom) modalDateFrom.value = versionDateFrom.value;
+      if (modalDateTo && versionDateTo) modalDateTo.value = versionDateTo.value;
+      if (modalVersionFilter && versionTextFilter) modalVersionFilter.value = versionTextFilter.value;
+      renderTestHistoryModal();
+      historyModal.classList.add('open');
+      historyModal.setAttribute('aria-hidden', 'false');
+    }
+
+    function closeTestHistoryModal() {
+      if (!historyModal) return;
+      historyModal.classList.remove('open');
+      historyModal.setAttribute('aria-hidden', 'true');
+      activeHistoryStableId = null;
+    }
+
+    document.addEventListener('click', function (event) {
+      var trigger = event.target.closest('[data-history-test]');
+      if (trigger) {
+        event.stopPropagation();
+        openTestHistory(trigger.dataset.historyTest);
+      }
+    });
+    if (historyModal) {
+      historyModal.addEventListener('click', function (event) {
+        if (event.target === historyModal) closeTestHistoryModal();
+      });
+    }
+    var closeHistoryBtn = document.getElementById('closeTestHistory');
+    if (closeHistoryBtn) closeHistoryBtn.addEventListener('click', closeTestHistoryModal);
+    if (modalDateFrom) modalDateFrom.addEventListener('change', renderTestHistoryModal);
+    if (modalDateTo) modalDateTo.addEventListener('change', renderTestHistoryModal);
+    if (modalVersionFilter) modalVersionFilter.addEventListener('input', renderTestHistoryModal);
+    if (clearModalFilters) {
+      clearModalFilters.addEventListener('click', function () {
+        if (modalDateFrom) modalDateFrom.value = '';
+        if (modalDateTo) modalDateTo.value = '';
+        if (modalVersionFilter) modalVersionFilter.value = '';
+        renderTestHistoryModal();
+      });
+    }
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && historyModal && historyModal.classList.contains('open')) {
+        closeTestHistoryModal();
+      }
+    });
 
     function escapeHtml(value) {
       return String(value || '').replace(/[&<>"']/g, function (char) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]; });

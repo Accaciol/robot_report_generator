@@ -85,7 +85,9 @@ class HistoryManager:
 
             if flips >= 1 and pass_count >= 1 and fail_count >= 1:
                 total = len(runs)
-                stability = round((1.0 - (flips / total)) * 100, 1)
+                effective_runs = pass_count + fail_count
+                max_transitions = max(1, effective_runs - 1)
+                stability = round(max(0.0, (1.0 - (flips / max_transitions)) * 100), 1)
                 _, tname, sname = runs[-1]
                 flaky.append({
                     "stable_id": sid,
@@ -95,12 +97,182 @@ class HistoryManager:
                     "total_runs": total,
                     "pass_count": pass_count,
                     "fail_count": fail_count,
-                    "stability": max(0.0, stability),
+                    "stability": stability,
                     "last_status": runs[-1][0],
                 })
 
         flaky.sort(key=lambda x: (x["flips"], -float(x["stability"])), reverse=True)
         return flaky
+
+    @staticmethod
+    def classify_failures(history: list[HistoryEntry]) -> dict[str, dict[str, object]]:
+        """Classifica falhas da execução mais recente como regressão nova, recorrente ou nova falha."""
+        if not history:
+            return {}
+
+        latest = history[-1]
+        previous_entries = history[:-1]
+        classifications: dict[str, dict[str, object]] = {}
+
+        for test in latest.tests:
+            if str(test.get("status", "")) != "FAIL":
+                continue
+            sid = str(test.get("stable_id", ""))
+            if not sid:
+                continue
+
+            previous_status: str | None = None
+            consecutive_failures = 1
+            streak_active = True
+            total_failures = 1
+
+            for entry in reversed(previous_entries):
+                matched = next(
+                    (item for item in entry.tests if str(item.get("stable_id", "")) == sid),
+                    None,
+                )
+                if matched is None:
+                    streak_active = False
+                    continue
+                status = str(matched.get("status", ""))
+                if previous_status is None:
+                    previous_status = status
+                if status == "FAIL":
+                    total_failures += 1
+                    if streak_active:
+                        consecutive_failures += 1
+                else:
+                    streak_active = False
+
+            if consecutive_failures >= 2:
+                kind = "recurrent"
+                label = f"Falha recorrente ({consecutive_failures}x seguidas)"
+            elif previous_status == "PASS":
+                kind = "regression"
+                label = "Regressão nova"
+            else:
+                kind = "new_failure"
+                label = "Nova falha"
+
+            classifications[sid] = {
+                "kind": kind,
+                "label": label,
+                "consecutive_failures": consecutive_failures,
+                "total_failures": total_failures,
+                "previous_status": previous_status,
+                "test_name": str(test.get("test_name", sid)),
+                "suite_name": str(test.get("suite_name", "")),
+            }
+
+        return classifications
+
+    @staticmethod
+    def build_test_histories(
+        history: list[HistoryEntry],
+        query: str = "",
+        start_date: str | None = None,
+        end_date: str | None = None,
+        system_version: str | None = None,
+    ) -> list[dict[str, object]]:
+        """Agrupa a linha do tempo detalhada por teste com filtros opcionais de data, versão e busca."""
+        filtered_entries: list[HistoryEntry] = []
+        version_term = (system_version or "").strip().lower()
+        query_term = (query or "").strip().lower()
+
+        for entry in history:
+            day = str(entry.timestamp or "")[:10]
+            if start_date and day < start_date:
+                continue
+            if end_date and day > end_date:
+                continue
+            if version_term and version_term not in str(entry.system_version or "").lower():
+                continue
+            filtered_entries.append(entry)
+
+        classifications = HistoryManager.classify_failures(filtered_entries)
+        grouped: dict[str, dict[str, object]] = {}
+
+        for entry in filtered_entries:
+            for test in entry.tests:
+                sid = str(test.get("stable_id", ""))
+                if not sid:
+                    continue
+                test_name = str(test.get("test_name", sid))
+                suite_name = str(test.get("suite_name", ""))
+                if query_term and query_term not in f"{sid} {test_name} {suite_name}".lower():
+                    continue
+                bucket = grouped.setdefault(
+                    sid,
+                    {
+                        "stable_id": sid,
+                        "test_name": test_name,
+                        "suite_name": suite_name,
+                        "runs": [],
+                    },
+                )
+                bucket["test_name"] = test_name
+                bucket["suite_name"] = suite_name
+                bucket["runs"].append(
+                    {
+                        "execution_id": entry.execution_id,
+                        "timestamp": entry.timestamp,
+                        "version": entry.version,
+                        "system_version": entry.system_version,
+                        "status": str(test.get("status", "")),
+                        "elapsed_s": round(float(test.get("elapsed_s", 0.0)), 2),
+                    }
+                )
+
+        results: list[dict[str, object]] = []
+        for sid, bucket in grouped.items():
+            runs: list[dict[str, object]] = bucket["runs"]  # type: ignore[assignment]
+            pass_count = sum(1 for r in runs if r["status"] == "PASS")
+            fail_count = sum(1 for r in runs if r["status"] == "FAIL")
+            skip_count = sum(1 for r in runs if r["status"] == "SKIP")
+            flips = 0
+            prev_status: str | None = None
+            for r in runs:
+                st = str(r["status"])
+                if st in ("PASS", "FAIL"):
+                    if prev_status is not None and st != prev_status:
+                        flips += 1
+                    prev_status = st
+            effective_runs = pass_count + fail_count
+            if effective_runs <= 1:
+                stability = 100.0 if effective_runs == 1 else 0.0
+            else:
+                stability = round(max(0.0, (1.0 - (flips / (effective_runs - 1))) * 100), 1)
+            avg_elapsed = round(
+                sum(float(r["elapsed_s"]) for r in runs) / len(runs), 2
+            ) if runs else 0.0
+            results.append(
+                {
+                    "stable_id": sid,
+                    "test_name": bucket["test_name"],
+                    "suite_name": bucket["suite_name"],
+                    "total_runs": len(runs),
+                    "pass_count": pass_count,
+                    "fail_count": fail_count,
+                    "skip_count": skip_count,
+                    "flips": flips,
+                    "stability": stability,
+                    "avg_elapsed_s": avg_elapsed,
+                    "last_status": runs[-1]["status"] if runs else "",
+                    "failure_classification": classifications.get(sid),
+                    "runs": runs,
+                }
+            )
+
+        results.sort(
+            key=lambda item: (
+                item["last_status"] != "FAIL",
+                -int(item["flips"]),
+                float(item["stability"]),
+                str(item["suite_name"]).lower(),
+                str(item["test_name"]).lower(),
+            )
+        )
+        return results
 
     @staticmethod
     def compute_delta_stats(current_stats: ExecutionStats, history: list[HistoryEntry]) -> dict[str, object]:

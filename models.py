@@ -141,5 +141,6 @@ class ReportData:
     flaky_tests: list[dict[str, object]] = field(default_factory=list)
     issue_url_pattern: str = ""
     delta_stats: dict[str, object] = field(default_factory=dict)
+    failure_classifications: dict[str, dict[str, object]] = field(default_factory=dict)
     # None mantém a convenção legada: os detalhes pertencem à última execução.
     detailed_execution_id: str | None = None

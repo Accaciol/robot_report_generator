@@ -9,8 +9,10 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.azure_publish import publish_if_configured
+from core.history_manager import HistoryManager
 from core.import_service import ImportService
 from core.sqlite_store import SQLiteStore, default_database_path
+from core.webhook_notifier import notify_if_configured
 
 
 def main() -> None:
@@ -56,8 +58,27 @@ def main() -> None:
                 args.source, args.system, args.name, args.version, args.execution_date)
             state = "já existia" if not result["inserted"] else "importada"
             print(f"Sistema: {args.system}\nExecução {state}: {result['execution_id']}\nBanco: {args.database}")
-            if result["inserted"] and publish_if_configured(args.database):
-                print("Site atualizado no Azure Static Web Apps.")
+            if result["inserted"]:
+                history = result["history"]
+                index = next(i for i, entry in enumerate(history) if entry.execution_id == result["execution_id"])
+                selected_history = history[:index + 1]
+                try:
+                    if notify_if_configured(
+                        system_id=args.system,
+                        system_name=args.name,
+                        system_version=result["system_version"],
+                        execution_id=result["execution_id"],
+                        execution_date=str(result["execution_date"]),
+                        stats=result["stats"],
+                        delta_stats=HistoryManager.compute_delta_stats(result["stats"], selected_history),
+                        flaky_tests=HistoryManager.detect_flaky_tests(selected_history),
+                        failure_classifications=HistoryManager.classify_failures(selected_history),
+                    ):
+                        print("Notificação webhook enviada.")
+                except (OSError, ValueError, RuntimeError) as exc:
+                    print(f"Aviso: falha ao enviar webhook: {exc}", file=sys.stderr)
+                if publish_if_configured(args.database):
+                    print("Site atualizado no Azure Static Web Apps.")
     except (ValueError, TypeError, OSError, RuntimeError) as exc:
         parser.exit(1, f"Erro: {exc}\n")
 
