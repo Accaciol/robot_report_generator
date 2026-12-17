@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import mimetypes
 import os
 import secrets
 import shutil
@@ -14,7 +15,8 @@ from typing import Any
 
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
-from core.catalog_overview import PERIODS, overview as build_overview, parse_iso_date
+from core.catalog_overview import (GRANULARITIES, PERIODS, overview as build_overview,
+                                   parse_iso_date)
 from core.database_admin import (
     cleanup_orphaned_artifacts as remove_orphans,
     orphaned_artifacts,
@@ -22,15 +24,59 @@ from core.database_admin import (
 from core.history_manager import HistoryManager
 from core.import_service import DEFAULT_MAX_UPLOAD_BYTES, ImportService, _configured_limit
 from core.report_renderer import ReportRenderer
-from core.sqlite_store import SQLiteStore, default_database_path
+from core.quality_insights import compare_executions, system_insights
+from core.sqlite_store import FAILURE_CATEGORIES, SQLiteStore, default_database_path
 from core.web_jobs import JobManager
-from core.web_services import (catalog_overview, catalog_systems, list_history,
+from models import EXECUTION_METADATA_FIELDS
+from core.web_services import (ReportCache, catalog_overview, catalog_systems, list_history,
                                remove_history)
 
 _MAX_PUBLIC_PDF_SYSTEMS = 10
 _MAX_PUBLIC_PDF_REQUEST_BYTES = 64 * 1024
 _MAX_PUBLIC_PDF_TITLE_LENGTH = 200
 _PUBLIC_PDF_MIN_INTERVAL_SECONDS = 10
+_MIN_ADMIN_TOKEN_LENGTH = 24
+# Sandbox do relatório: scripts, downloads (CSV e arquivos), pop-ups (links
+# externos) e modais (diálogo de impressão). Sem allow-same-origin.
+REPORT_SANDBOX = "allow-scripts allow-downloads allow-popups allow-modals"
+# Arquivos originais oferecidos para download: nome público -> (pasta, arquivo).
+_DOWNLOADABLE_FILES = {
+    "output.xml": ("results", "output.xml", "output.xml do Robot"),
+    "log.html": ("results", "log.html", "log.html do Robot"),
+    "report.html": ("results", "report.html", "report.html do Robot"),
+    "original.zip": ("", "original.zip", "ZIP enviado (resultados e evidências)"),
+}
+
+
+def _admin_token() -> str:
+    """Fixed admin token from the environment, or a random one per start.
+
+    A fixed token lets a shared server (Docker) keep the same admin link
+    across restarts; it must be long enough not to be guessable.
+    """
+    configured = os.environ.get("ROBOT_REPORT_ADMIN_TOKEN", "").strip()
+    if not configured:
+        return secrets.token_urlsafe(32)
+    if len(configured) < _MIN_ADMIN_TOKEN_LENGTH:
+        raise RuntimeError(
+            f"ROBOT_REPORT_ADMIN_TOKEN deve ter pelo menos {_MIN_ADMIN_TOKEN_LENGTH} caracteres."
+        )
+    return configured
+
+
+def _execution_summary(entry) -> dict[str, Any]:  # noqa: ANN001 - HistoryEntry
+    return {
+        "execution_id": entry.execution_id,
+        "timestamp": entry.timestamp,
+        "system_version": entry.system_version,
+        "total": entry.total,
+        "passed": entry.passed,
+        "failed": entry.failed,
+        "skipped": entry.skipped,
+        "pass_rate": entry.pass_rate,
+        "elapsed_s": entry.elapsed_s,
+        "metadata": dict(entry.metadata),
+    }
 
 
 def create_app(config: dict[str, Any] | None = None) -> Flask:
@@ -49,7 +95,7 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         DEFAULT_MAX_UPLOAD_BYTES,
     )
     app.config.update(
-        SESSION_TOKEN=secrets.token_urlsafe(32),
+        SESSION_TOKEN=app.config.get("SESSION_TOKEN") or _admin_token(),
         INGEST_TOKEN=app.config.get("INGEST_TOKEN", os.environ.get("ROBOT_REPORT_INGEST_TOKEN", "")),
         LOCAL_ORIGIN="http://127.0.0.1:5000",
         DATABASE=database,
@@ -57,6 +103,8 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
     )
     jobs = JobManager()
     imports = ImportService(database)
+    report_cache = ReportCache(ttl=float(app.config.get("REPORT_CACHE_SECONDS", 600)))
+    app.extensions["report_cache"] = report_cache
     pdf_generation_lock = threading.Lock()
     pdf_rate_lock = threading.Lock()
     pdf_last_request: dict[str, float] = {}
@@ -112,14 +160,18 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
 
     @app.after_request
     def headers(response):
-        response.headers["Cache-Control"] = "no-store"
+        # Evidências e arquivos têm o id da execução na URL: o conteúdo nunca muda.
+        immutable = request.path.startswith("/public/reports/") and (
+            "/evidence/" in request.path or "/files/" in request.path)
+        if not (immutable and response.status_code == 200):
+            response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = (
             "SAMEORIGIN" if request.path.startswith("/public/reports/") else "DENY")
         is_embedded_report = request.path.startswith(("/reports/", "/public/reports/"))
         response.headers["Content-Security-Policy"] = (
-            "sandbox allow-scripts allow-downloads allow-popups"
+            f"sandbox {REPORT_SANDBOX}"
             if is_embedded_report
             else (
                 "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -171,8 +223,11 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         start_date = request.args.get("start_date", "").strip() or None
         end_date = request.args.get("end_date", "").strip() or None
         version = request.args.get("version", "").strip() or None
+        granularity = request.args.get("granularity", "day")
         if period != "custom" and period not in PERIODS:
             return jsonify(error="Período inválido."), 400
+        if granularity not in GRANULARITIES:
+            return jsonify(error="Agrupamento inválido."), 400
         entries = SQLiteStore(Path(app.config["DATABASE"])).systems()
         try:
             payload = build_overview(
@@ -181,6 +236,7 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
                 start_date=start_date,
                 end_date=end_date,
                 system_version=version,
+                granularity=granularity,
             )
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
@@ -225,21 +281,171 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
             tests=tests,
         )
 
+    def _load_system(system_id: str):
+        """Load one system or produce the matching JSON error response."""
+        try:
+            SQLiteStore.validate_system_id(system_id)
+        except ValueError as exc:
+            return None, (jsonify(error=str(exc)), 400)
+        store = SQLiteStore(Path(app.config["DATABASE"]))
+        try:
+            return (store, *store.load(system_id)), None
+        except ValueError as exc:
+            return None, (jsonify(error=str(exc)), 404)
+
+    @app.get("/public/api/systems/<system_id>/insights")
+    def public_system_insights(system_id: str):
+        loaded, error = _load_system(system_id)
+        if error:
+            return error
+        store, metadata, history, _ = loaded
+        if not history:
+            return jsonify(error="O sistema ainda não tem execuções."), 404
+        triage = store.triage(system_id)
+        insights = system_insights(metadata, history, triage=triage)
+        latest = history[-1]
+        failing = [
+            {**{key: test.get(key) for key in ("stable_id", "test_name", "suite_name", "message")},
+             "triage": triage.get(str(test.get("stable_id"))),
+             "quarantined": str(test.get("stable_id")) in (metadata.get("quarantine") or {})}
+            for test in latest.tests if test.get("status") == "FAIL"
+        ]
+        return jsonify(
+            system={"id": metadata["id"], "name": metadata["name"]},
+            latest=_execution_summary(latest),
+            insights=insights,
+            failing=failing,
+            categories=FAILURE_CATEGORIES,
+        )
+
+    @app.get("/public/api/systems/<system_id>/executions")
+    def public_system_executions(system_id: str):
+        loaded, error = _load_system(system_id)
+        if error:
+            return error
+        _, metadata, history, _ = loaded
+        return jsonify(
+            system={"id": metadata["id"], "name": metadata["name"]},
+            executions=[_execution_summary(entry) for entry in reversed(history)],
+        )
+
+    @app.get("/public/api/systems/<system_id>/compare")
+    def public_system_compare(system_id: str):
+        loaded, error = _load_system(system_id)
+        if error:
+            return error
+        _, _, history, _ = loaded
+        if len(history) < 2:
+            return jsonify(error="São necessárias ao menos duas execuções para comparar."), 400
+
+        def pick(execution_key: str, version_key: str, default):  # noqa: ANN001
+            execution_id = request.args.get(execution_key, "").strip()
+            version = request.args.get(version_key, "").strip()
+            if execution_id:
+                matches = [entry for entry in history if entry.execution_id == execution_id]
+                if not matches:
+                    # Aceita um prefixo do hash (como os 8 caracteres exibidos) se for único.
+                    matches = [entry for entry in history
+                               if entry.execution_id.startswith(execution_id)]
+                if len(matches) != 1:
+                    raise LookupError(f"Execução não encontrada ou ambígua: {execution_id}")
+                return matches[0]
+            if version:
+                matches = [entry for entry in history if entry.system_version == version]
+                if not matches:
+                    raise LookupError(f"Nenhuma execução da versão {version}.")
+                return matches[-1]
+            return default
+
+        try:
+            target = pick("target", "target_version", history[-1])
+            default_base = next(
+                (entry for entry in reversed(history)
+                 if entry.execution_id != target.execution_id
+                 and (entry.timestamp, entry.execution_id) < (target.timestamp, target.execution_id)),
+                history[0],
+            )
+            base = pick("base", "base_version", default_base)
+        except LookupError as exc:
+            return jsonify(error=str(exc)), 404
+        if base.execution_id == target.execution_id:
+            return jsonify(error="Escolha duas execuções diferentes."), 400
+        return jsonify(compare_executions(base, target))
+
+    def _current_bundle(system_id: str, execution_id: str) -> Path:
+        """Folder of the system's current execution, or 404 if it is not current."""
+        try:
+            SQLiteStore.validate_system_id(system_id)
+            metadata, _, directory = SQLiteStore(Path(app.config["DATABASE"])).load(system_id)
+        except ValueError:
+            abort(404)
+        if not execution_id or metadata["current_execution_id"] != execution_id:
+            abort(404)
+        return directory
+
     @app.get("/public/reports/<system_id>")
     def public_report(system_id):
         store = SQLiteStore(Path(app.config["DATABASE"]))
         try:
-            metadata, history, directory = store.load(system_id)
-            data = store.report_data(
-                metadata,
-                history,
-                directory,
-                "Relatório de Execução — Testes BDD",
-            )
-            html = ReportRenderer(directory / "results").render_html(data, main_max_width=1760)
+            fingerprint = store.report_fingerprint(system_id)
         except ValueError as exc:
             abort(404, description=str(exc))
+        now = time.monotonic()
+        html = report_cache.get(system_id, fingerprint, now)
+        if html is None:
+            try:
+                metadata, history, directory = store.load(system_id)
+                data = store.report_data(
+                    metadata,
+                    history,
+                    directory,
+                    "Relatório de Execução — Testes BDD",
+                )
+                current_id = metadata["current_execution_id"]
+                links: dict[str, Any] = {
+                    "system_id": system_id,
+                    "triage_url": f"/#qualidade={system_id}",
+                    "downloads": [],
+                }
+                prefix = None
+                if current_id:
+                    base = f"/public/reports/{system_id}"
+                    prefix = f"{base}/evidence/{current_id}/"
+                    for name, (folder, filename, label) in _DOWNLOADABLE_FILES.items():
+                        if (directory / folder / filename).is_file():
+                            links["downloads"].append(
+                                {"label": label, "url": f"{base}/files/{current_id}/{name}"})
+                html = ReportRenderer(
+                    directory / "results", artifact_url_prefix=prefix,
+                ).render_html(data, main_max_width=1760, links=links)
+            except ValueError as exc:
+                abort(404, description=str(exc))
+            report_cache.put(system_id, fingerprint, now, html)
         return Response(html, mimetype="text/html", headers={"Cache-Control": "no-store"})
+
+    @app.get("/public/reports/<system_id>/evidence/<execution_id>/<path:relpath>")
+    def public_report_evidence(system_id: str, execution_id: str, relpath: str):
+        results = (_current_bundle(system_id, execution_id) / "results").resolve()
+        target = (results / relpath).resolve()
+        if results not in target.parents or not target.is_file():
+            abort(404)
+        mime, _ = mimetypes.guess_type(target.name)
+        # Só imagens e vídeos: nada que o navegador execute.
+        if not mime or not mime.startswith(("image/", "video/")) or mime == "image/svg+xml":
+            abort(404)
+        return send_file(target, mimetype=mime, max_age=86400, conditional=True)
+
+    @app.get("/public/reports/<system_id>/files/<execution_id>/<name>")
+    def public_report_file(system_id: str, execution_id: str, name: str):
+        if name not in _DOWNLOADABLE_FILES:
+            abort(404)
+        folder, filename, _ = _DOWNLOADABLE_FILES[name]
+        target = _current_bundle(system_id, execution_id) / folder / filename
+        if not target.is_file():
+            abort(404)
+        # Sempre como anexo: o log.html do Robot nunca roda nesta origem.
+        return send_file(target, as_attachment=True, download_name=f"{system_id}-{name}",
+                         max_age=86400, conditional=True)
 
     @app.route("/public/api/pdf", methods=["GET", "POST"])
     def public_generate_custom_pdf():
@@ -349,6 +555,85 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
     def api_generate_custom_pdf():
         return public_generate_custom_pdf()
 
+    @app.get("/api/quality")
+    def quality_state():
+        system_id = request.args.get("system_id", "")
+        loaded, error = _load_system(system_id)
+        if error:
+            return error
+        store, metadata, history, _ = loaded
+        triage = store.triage(system_id)
+        quarantine = metadata.get("quarantine") or {}
+        latest = history[-1] if history else None
+        flaky = HistoryManager.detect_flaky_tests(history)
+        return jsonify(
+            system={"id": metadata["id"], "name": metadata["name"],
+                    "automation_target": metadata.get("automation_target"),
+                    "tests": latest.total if latest else 0},
+            execution_id=latest.execution_id if latest else None,
+            failing=[
+                {**{key: test.get(key) for key in ("stable_id", "test_name", "suite_name", "message")},
+                 "triage": triage.get(str(test.get("stable_id")))}
+                for test in (latest.tests if latest else []) if test.get("status") == "FAIL"
+            ],
+            flaky=flaky,
+            quarantine=sorted(quarantine.values(), key=lambda item: str(item["stable_id"])),
+            categories=FAILURE_CATEGORIES,
+        )
+
+    def _quality_payload() -> dict[str, Any]:
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            abort(400)
+        return data
+
+    @app.post("/api/quality/triage")
+    def quality_triage():
+        data = _quality_payload()
+        store = SQLiteStore(Path(app.config["DATABASE"]))
+        try:
+            if data.get("remove"):
+                store.remove_triage(data.get("system_id", ""), data.get("stable_id", ""))
+                return jsonify(ok=True)
+            triage = store.set_triage(
+                data.get("system_id", ""),
+                data.get("stable_id", ""),
+                data.get("execution_id", ""),
+                data.get("category", ""),
+                owner=data.get("owner", ""),
+                ticket=data.get("ticket", ""),
+                comment=data.get("comment", ""),
+            )
+            return jsonify(triage=triage)
+        except (TypeError, ValueError) as exc:
+            return jsonify(error=str(exc)), 400
+
+    @app.post("/api/quality/quarantine")
+    def quality_quarantine():
+        data = _quality_payload()
+        try:
+            SQLiteStore(Path(app.config["DATABASE"])).set_quarantine(
+                data.get("system_id", ""),
+                data.get("stable_id", ""),
+                bool(data.get("quarantined")),
+                reason=data.get("reason", ""),
+                owner=data.get("owner", ""),
+            )
+            return jsonify(ok=True)
+        except (TypeError, ValueError) as exc:
+            return jsonify(error=str(exc)), 400
+
+    @app.post("/api/quality/target")
+    def quality_target():
+        data = _quality_payload()
+        try:
+            SQLiteStore(Path(app.config["DATABASE"])).set_automation_target(
+                data.get("system_id", ""), data.get("automation_target"),
+            )
+            return jsonify(ok=True)
+        except (TypeError, ValueError) as exc:
+            return jsonify(error=str(exc)), 400
+
     @app.post("/api/session")
     def session():
         return jsonify(database=str(app.config["DATABASE"]))
@@ -434,6 +719,9 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         name = request.form.get("system_name", "")
         version = request.form.get("system_version", "")
         try:
+            metadata = SQLiteStore.clean_execution_metadata({
+                key: request.form.get(key) for key in EXECUTION_METADATA_FIELDS
+            })
             SQLiteStore.validate_system_id(system_id)
             if not name.strip() or len(name) > 200:
                 raise ValueError("Informe um nome de sistema válido (até 200 caracteres).")
@@ -454,6 +742,7 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
                 # The parser returns a datetime object; the normal CLI derives
                 # the canonical timestamp directly from output.xml.
                 "execution_date": None,
+                "metadata": metadata,
             }
             with jobs.lock:
                 if jobs.active or jobs.closing:

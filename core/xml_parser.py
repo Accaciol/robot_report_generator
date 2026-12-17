@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+from datetime import datetime
 from html import unescape
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from models import (
     Artifact,
     ExecutionStats,
     KeywordResult,
+    LogMessage,
     Status,
     SuiteResult,
     TestResult,
@@ -34,6 +36,11 @@ _GHERKIN_PREFIXES = ("given ", "when ", "then ", "and ", "but ")
 # BrowserLibrary/SeleniumLibrary embutem evidências como HTML bruto nas
 # mensagens de log (ex.: '*HTML* <img src="screenshot.png">').
 _IMG_RE = re.compile(r'<img\b[^>]*?\bsrc\s*=\s*["\']([^"\']+)', re.IGNORECASE)
+_TAG_RE = re.compile(r"<[^>]+>")
+_SPACES_RE = re.compile(r"\s{2,}")
+# Limites para o log embutido no HTML não crescer sem controle.
+MAX_LOG_MESSAGES_PER_KEYWORD = 30
+MAX_LOG_MESSAGE_CHARS = 2000
 _VIDEO_RE = re.compile(r'<a\b[^>]*?\bhref\s*=\s*["\']([^"\']+\.(?:webm|mp4)(?:\?[^"\']*)?)', re.IGNORECASE)
 
 
@@ -67,6 +74,49 @@ def _extract_artifacts(messages: list[str]) -> list[Artifact]:
                 artifacts.append(Artifact(kind="video", original_path=path))
                 seen.add(("video", path))
     return artifacts
+
+
+def _start_iso(item) -> str:  # noqa: ANN001 - objeto nativo do Robot
+    """Start time as ISO text for Robot 7 (datetime) and Robot 6 (string)."""
+    value = getattr(item, "start_time", None) or getattr(item, "starttime", None)
+    if not value or value == "N/A":
+        return ""
+    if hasattr(value, "isoformat"):
+        return value.isoformat(timespec="milliseconds")
+    for fmt in ("%Y%m%d %H:%M:%S.%f", "%Y%m%d %H:%M:%S"):
+        try:
+            return datetime.strptime(str(value), fmt).isoformat(timespec="milliseconds")
+        except ValueError:
+            continue
+    return ""
+
+
+def _plain_text(message: str, is_html: bool) -> str:
+    """Text shown in the report log; HTML is never rendered as markup."""
+    text = message or ""
+    if is_html:
+        text = unescape(_TAG_RE.sub(" ", text))
+        text = " ".join(text.split())
+    if len(text) > MAX_LOG_MESSAGE_CHARS:
+        text = text[:MAX_LOG_MESSAGE_CHARS] + "…"
+    return text
+
+
+def _control_name(item, kind: str) -> str:  # noqa: ANN001
+    if kind in ("ITERATION",):
+        assign = getattr(item, "assign", None) or getattr(item, "variables", None) or {}
+        if assign:
+            return ", ".join(f"{key} = {value}" for key, value in dict(assign).items())
+        return "Iteração"
+    if kind == "GROUP":
+        return f"GROUP {getattr(item, 'name', '')}".strip()
+    try:
+        text = str(item)
+    except Exception:  # representação inesperada de uma versão do Robot
+        text = kind
+    if text.startswith("robot."):
+        text = kind
+    return _SPACES_RE.sub("  ", text).strip() or kind
 
 
 def _iter_keywords(suites: list[SuiteResult]):
@@ -107,7 +157,14 @@ class _CollectorVisitor(ResultVisitor):
     def start_suite(self, suite) -> None:  # noqa: ANN001 - tipo nativo do Robot
         if not self._suite_stack:
             self.execution_start = getattr(suite, "start_time", None) or getattr(suite, "starttime", None)
-        node = SuiteResult(name=suite.name, doc=suite.doc or "", source=str(suite.source or ""))
+        node = SuiteResult(
+            name=suite.name,
+            doc=suite.doc or "",
+            source=str(suite.source or ""),
+            status=str(getattr(suite, "status", "") or ""),
+            message=str(getattr(suite, "message", "") or ""),
+            full_name=str(getattr(suite, "full_name", None) or getattr(suite, "longname", "") or ""),
+        )
         if self._suite_stack:
             self._suite_stack[-1].suites.append(node)
         else:
@@ -126,6 +183,8 @@ class _CollectorVisitor(ResultVisitor):
             doc=test.doc or "",
             tags=list(test.tags),
             elapsed_s=self._safe_elapsed(test),
+            full_name=str(getattr(test, "full_name", None) or getattr(test, "longname", "") or test.name),
+            start_time=_start_iso(test),
         )
         if not self._suite_stack:
             self.parse_errors.append(f"Teste '{test.name}' fora de qualquer suíte.")
@@ -138,10 +197,11 @@ class _CollectorVisitor(ResultVisitor):
             return
         node = self._test_stack.pop()
         node.message = getattr(test, "message", "") or ""
-        node.gherkin_steps = [k.gherkin_step for k in node.keywords if k.gherkin_step]
+        steps = [k for k in node.keywords if k.kind == "KEYWORD"]
+        node.gherkin_steps = [k.gherkin_step for k in steps if k.gherkin_step]
         if node.is_failed:
             failed_kw = next(
-                (k for k in node.keywords if k.status == Status.FAIL and k.gherkin_step),
+                (k for k in steps if k.status == Status.FAIL and k.gherkin_step),
                 None,
             )
             if failed_kw:
@@ -149,38 +209,132 @@ class _CollectorVisitor(ResultVisitor):
             elif node.gherkin_steps:
                 node.failed_step = node.gherkin_steps[-1]
             else:
-                failed_any = next((k for k in node.keywords if k.status == Status.FAIL), None)
+                # O último nó com falha é o que derrubou o teste; um TRY que
+                # falhou antes pode ter sido tratado por EXCEPT.
+                failed_any = next((k for k in reversed(node.keywords) if k.status == Status.FAIL), None)
                 node.failed_step = failed_any.name if failed_any else None
 
     # ---- Keywords ---------------------------------------------------------
+    def _attach(self, node: KeywordResult) -> None:
+        """Place a keyword or control node under its parent in the tree."""
+        if self._kw_stack:
+            self._kw_stack[-1].children.append(node)
+        elif self._test_stack:
+            self._test_stack[-1].keywords.append(node)
+        elif self._suite_stack:
+            # Setup e teardown de suíte ficam fora de qualquer teste.
+            suite = self._suite_stack[-1]
+            (suite.teardown if node.kind == "TEARDOWN" else suite.setup).append(node)
+        self._kw_stack.append(node)
+
     def start_keyword(self, keyword) -> None:  # noqa: ANN001
+        kind = str(getattr(keyword, "type", "KEYWORD") or "KEYWORD").upper()
         node = KeywordResult(
             name=getattr(keyword, "name", None) or getattr(keyword, "kwname", "") or "",
             status=_status_from(str(getattr(keyword, "status", "NOT RUN"))),
             doc=getattr(keyword, "doc", "") or "",
             args=[str(a) for a in getattr(keyword, "args", [])],
             elapsed_s=self._safe_elapsed(keyword),
+            kind=kind if kind in ("SETUP", "TEARDOWN") else "KEYWORD",
         )
-        node.gherkin_step = _extract_gherkin_step(node.name)
-        if self._kw_stack:
-            self._kw_stack[-1].children.append(node)
-        elif self._test_stack:
-            self._test_stack[-1].keywords.append(node)
-        self._kw_stack.append(node)
+        node.gherkin_step = _extract_gherkin_step(node.name) if node.kind == "KEYWORD" else None
+        self._attach(node)
 
     def end_keyword(self, keyword) -> None:  # noqa: ANN001
+        self._pop_node()
+
+    def _pop_node(self) -> None:
         if not self._kw_stack:
             return
         node = self._kw_stack.pop()
         node.artifacts = _extract_artifacts(node.messages)
 
+    # ---- Estruturas de controle (FOR, IF, TRY, WHILE, GROUP, VAR…) -----
+    def _start_control(self, item, kind: str | None = None) -> None:  # noqa: ANN001
+        kind = (kind or str(getattr(item, "type", "") or "")).upper() or "CONTROL"
+        node = KeywordResult(
+            name=_control_name(item, kind),
+            status=_status_from(str(getattr(item, "status", "NOT RUN"))),
+            elapsed_s=self._safe_elapsed(item),
+            kind=kind,
+        )
+        self._attach(node)
+
+    def start_for(self, for_) -> None:  # noqa: ANN001
+        self._start_control(for_, "FOR")
+
+    def end_for(self, for_) -> None:  # noqa: ANN001
+        self._pop_node()
+
+    def start_for_iteration(self, iteration) -> None:  # noqa: ANN001
+        self._start_control(iteration, "ITERATION")
+
+    def end_for_iteration(self, iteration) -> None:  # noqa: ANN001
+        self._pop_node()
+
+    def start_while(self, while_) -> None:  # noqa: ANN001
+        self._start_control(while_, "WHILE")
+
+    def end_while(self, while_) -> None:  # noqa: ANN001
+        self._pop_node()
+
+    def start_while_iteration(self, iteration) -> None:  # noqa: ANN001
+        self._start_control(iteration, "ITERATION")
+
+    def end_while_iteration(self, iteration) -> None:  # noqa: ANN001
+        self._pop_node()
+
+    # IF/TRY raiz não viram nós: os ramos (IF, ELSE, EXCEPT…) já os descrevem.
+    def start_if_branch(self, branch) -> None:  # noqa: ANN001
+        self._start_control(branch)
+
+    def end_if_branch(self, branch) -> None:  # noqa: ANN001
+        self._pop_node()
+
+    def start_try_branch(self, branch) -> None:  # noqa: ANN001
+        self._start_control(branch)
+
+    def end_try_branch(self, branch) -> None:  # noqa: ANN001
+        self._pop_node()
+
+    def start_group(self, group) -> None:  # noqa: ANN001
+        self._start_control(group, "GROUP")
+
+    def end_group(self, group) -> None:  # noqa: ANN001
+        self._pop_node()
+
+    def start_var(self, var) -> None:  # noqa: ANN001
+        self._start_control(var, "VAR")
+
+    def end_var(self, var) -> None:  # noqa: ANN001
+        self._pop_node()
+
+    def start_return(self, return_) -> None:  # noqa: ANN001
+        self._start_control(return_, "RETURN")
+
+    def end_return(self, return_) -> None:  # noqa: ANN001
+        self._pop_node()
+
+    def start_error(self, error) -> None:  # noqa: ANN001
+        self._start_control(error, "ERROR")
+
+    def end_error(self, error) -> None:  # noqa: ANN001
+        self._pop_node()
+
     def visit_message(self, message) -> None:  # noqa: ANN001
         if self._kw_stack:
             try:
-                message_text = getattr(message, "message", None) or getattr(message, "text", None) or ""
-                if getattr(message, "html", False) and message_text:
-                    message_text = unescape(message_text)
-                self._kw_stack[-1].messages.append(str(message_text))
+                raw_text = getattr(message, "message", None) or getattr(message, "text", None) or ""
+                is_html = bool(getattr(message, "html", False))
+                message_text = unescape(raw_text) if is_html and raw_text else raw_text
+                node = self._kw_stack[-1]
+                node.messages.append(str(message_text))
+                text = _plain_text(str(raw_text), is_html)
+                if text and len(node.log) < MAX_LOG_MESSAGES_PER_KEYWORD:
+                    node.log.append(LogMessage(
+                        level=str(getattr(message, "level", "INFO") or "INFO").upper(),
+                        text=text,
+                    ))
             except Exception:  # mensagem malformada não deve derrubar o parsing
                 logger.debug("Mensagem de log ignorada por formato inesperado.")
 

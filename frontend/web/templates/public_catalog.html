@@ -43,6 +43,13 @@
         <label for="overview-version">Versão
           <input type="search" id="overview-version" placeholder="Ex.: 2.4">
         </label>
+        <label for="overview-granularity">Agrupar por
+          <select id="overview-granularity">
+            <option value="day">Dia</option>
+            <option value="week">Semana</option>
+            <option value="month">Mês</option>
+          </select>
+        </label>
       </div>
       <section id="systems-trend-panel" class="dashboard-panel systems-trend-panel" hidden>
         <div class="panel-heading"><div><h2>Tendência histórica por sistema</h2><p>Uma linha para cada sistema, no período selecionado</p></div></div>
@@ -50,11 +57,35 @@
         <div id="systems-trend-labels" class="trend-labels"></div>
         <div id="systems-trend-legend" class="systems-trend-legend"></div>
       </section>
+      <section id="inventory-panel" class="dashboard-panel" hidden>
+        <div class="panel-heading"><div><h2>Evolução da automação</h2><p>Total de cenários automatizados (soma do último inventário conhecido de cada sistema)</p></div></div>
+        <svg id="inventory-chart" viewBox="0 0 720 200" role="img" aria-label="Quantidade de testes automatizados ao longo do tempo"></svg>
+        <div id="inventory-labels" class="trend-labels"></div>
+      </section>
+      <h2 class="section-title">Saúde por sistema</h2>
+      <p class="section-hint">Status calculado pela aprovação efetiva (sem testes em quarentena), queda desde a execução anterior, regressões novas, testes instáveis e dias desde a última execução.</p>
       <ul id="systems" class="systems"></ul>
+      <section id="compare-panel" class="dashboard-panel compare-panel">
+        <div class="panel-heading"><div><h2>Comparar execuções</h2><p>O que mudou entre duas execuções ou versões de um sistema</p></div></div>
+        <div class="overview-chart-controls">
+          <label for="compare-system">Sistema
+            <select id="compare-system"><option value="">Selecione</option></select>
+          </label>
+          <label for="compare-base">Base (antes)
+            <select id="compare-base" disabled></select>
+          </label>
+          <label for="compare-target">Alvo (depois)
+            <select id="compare-target" disabled></select>
+          </label>
+          <button id="compare-run" type="button" class="btn-primary" disabled>Comparar</button>
+        </div>
+        <p id="compare-status" role="status" hidden></p>
+        <div id="compare-result" hidden></div>
+      </section>
     </section>
     <section id="report-section" class="report-section" hidden>
       <p id="report-status" role="status" hidden></p>
-      <iframe id="report" title="Relatório detalhado do sistema" sandbox="allow-scripts allow-downloads allow-popups"></iframe>
+      <iframe id="report" title="Relatório detalhado do sistema" sandbox="allow-scripts allow-downloads allow-popups allow-modals" allow="clipboard-write"></iframe>
     </section>
 
     <div id="pdf-modal" class="modal-backdrop" hidden>

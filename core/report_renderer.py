@@ -13,9 +13,12 @@ import os
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
+from urllib.parse import quote
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from core import report_insights
 from models import KeywordResult, ReportData, SuiteResult
 
 logger = logging.getLogger(__name__)
@@ -41,9 +44,13 @@ class ReportRenderer:
         base_dir: Path,
         template_name: str = "report_template.html",
         embed_artifacts: bool = True,
+        artifact_url_prefix: str | None = None,
     ) -> None:
         self.base_dir = base_dir.expanduser().resolve()
         self.embed_artifacts = embed_artifacts
+        # Modo servidor: evidências viram URLs em vez de Base64, o que mantém o
+        # HTML leve. O prefixo deve terminar com "/".
+        self.artifact_url_prefix = artifact_url_prefix
         self._b64_cache: dict[str, str] = {}
         self.env = Environment(
             loader=FileSystemLoader(str(_TEMPLATE_DIR)),
@@ -54,6 +61,8 @@ class ReportRenderer:
     # ---- Embutir evidências em Base64 ----------------------------------
     def _embed_artifacts(self, suites: list[SuiteResult]) -> None:
         for suite in suites:
+            for kw in [*suite.setup, *suite.teardown]:
+                self._embed_keyword_artifacts(kw)
             for test in suite.tests:
                 for kw in test.keywords:
                     self._embed_keyword_artifacts(kw)
@@ -73,6 +82,10 @@ class ReportRenderer:
                 artifact.missing = True
                 continue
 
+            if self.artifact_url_prefix is not None:
+                relative = file_path.relative_to(self.base_dir).as_posix()
+                artifact.embedded_data_uri = self.artifact_url_prefix + quote(relative)
+                continue
             if not self.embed_artifacts:
                 artifact.embedded_data_uri = artifact.original_path
                 continue
@@ -117,8 +130,19 @@ class ReportRenderer:
         return "cdn", _CHART_JS_CDN_URL
 
     # ---- API pública --------------------------------------------------
-    def render_html(self, data: ReportData, main_max_width: int = 1240) -> str:
+    def render_html(
+        self,
+        data: ReportData,
+        main_max_width: int = 1240,
+        links: dict[str, Any] | None = None,
+    ) -> str:
+        """Render the report.
+
+        ``links`` is set only by the web server: ``system_id``, ``downloads``
+        (label/url pairs) and ``triage_url`` for the admin triage screen.
+        """
         self._embed_artifacts(data.suites)
+        extras = report_insights.build(data)
         chart_js_mode, chart_js_content = self._load_chart_js()
         template = self.env.get_template(self.template_name)
         detailed_index = len(data.history) - 1
@@ -139,9 +163,15 @@ class ReportRenderer:
             delta_stats=data.delta_stats,
             failure_classifications=data.failure_classifications,
             issue_url_pattern=data.issue_url_pattern,
+            execution_metadata=data.execution_metadata,
+            triage=data.triage,
+            quarantine=data.quarantine,
+            insights=data.insights,
             chart_js_mode=chart_js_mode,
             chart_js_content=chart_js_content,
             detailed_index=detailed_index,
+            extras=extras,
+            links=links or {},
             main_max_width=max(900, min(int(main_max_width), 2400)),
         )
 

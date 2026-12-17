@@ -11,6 +11,10 @@ parameters:
     default: '$(Build.BuildNumber)'
   - name: serverUrl
     type: string
+  - name: environment
+    displayName: 'Ambiente testado (ex.: homologação)'
+    type: string
+    default: ' '
   - name: failOnImportError
     type: boolean
     default: false
@@ -39,8 +43,12 @@ steps:
       http_code=$(curl --silent --show-error --output "$response_file" --write-out '%{http_code}' \
         --header "Authorization: Bearer $ROBOT_REPORT_INGEST_TOKEN" \
         --form "file=@$(Agent.TempDirectory)/robot-results.zip;type=application/zip" \
-        --form "system_id=$SYSTEM_ID" --form "system_name=$SYSTEM_NAME" \
-        --form "system_version=$SYSTEM_VERSION" "$base_url/api/automation/imports") || {
+        --form-string "system_id=$SYSTEM_ID" --form-string "system_name=$SYSTEM_NAME" \
+        --form-string "system_version=$SYSTEM_VERSION" \
+        --form-string "branch=$BUILD_BRANCH" --form-string "commit=$BUILD_COMMIT" \
+        --form-string "build_id=$BUILD_ID" --form-string "build_url=$BUILD_URL" \
+        --form-string "environment=$TEST_ENVIRONMENT" --form-string "triggered_by=$BUILD_REQUESTED_FOR" \
+        "$base_url/api/automation/imports") || {
           echo 'Falha de rede ao enviar resultados.'; exit 1;
         }
       if [ "$http_code" != 202 ]; then
@@ -72,6 +80,12 @@ steps:
       SYSTEM_ID: '${{ parameters.systemId }}'
       SYSTEM_NAME: '${{ parameters.systemName }}'
       SYSTEM_VERSION: '${{ parameters.systemVersion }}'
+      BUILD_BRANCH: '$(Build.SourceBranch)'
+      BUILD_COMMIT: '$(Build.SourceVersion)'
+      BUILD_ID: '$(Build.BuildId)'
+      BUILD_URL: '$(System.CollectionUri)$(System.TeamProjectId)/_build/results?buildId=$(Build.BuildId)'
+      BUILD_REQUESTED_FOR: '$(Build.RequestedFor)'
+      TEST_ENVIRONMENT: '${{ parameters.environment }}'
       POLL_INTERVAL: '${{ parameters.pollIntervalSeconds }}'
       TIMEOUT_MINUTES: '${{ parameters.timeoutMinutes }}'
     continueOnError: ${{ not(parameters.failOnImportError) }}

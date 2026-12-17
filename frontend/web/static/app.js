@@ -1,6 +1,11 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
+// Pedido vindo do botão "Classificar" do relatório: #qualidade=<sistema>&teste=<id>.
+const pendingQuality = (() => {
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  return {system: fragment.get('qualidade') || '', test: fragment.get('teste') || ''};
+})();
 const sessionToken = readSessionToken();
 
 let connected = false;
@@ -86,7 +91,7 @@ async function refreshSystems(preferredId = '') {
   systems = result.systems;
 
   // Keep both selectors in sync while preserving a valid selection after refresh.
-  for (const id of ['system-select', 'history-system']) {
+  for (const id of ['system-select', 'history-system', 'quality-system']) {
     const select = $(id);
     const previous = select.value;
     const emptyLabel = id === 'system-select' ? 'Novo sistema' : 'Selecione um sistema';
@@ -443,6 +448,15 @@ function showErrorsTab() {
 }
 
 async function initialize() {
+  if (!sessionToken && pendingQuality.system) {
+    // Aba nova aberta pelo botão "Classificar" do relatório: o token de sessão
+    // fica só na aba aberta pelo gui.py e não é repassado por segurança.
+    notice(`Para classificar a falha de "${pendingQuality.system}", abra a interface administrativa ` +
+      'pelo endereço exibido no terminal do gui.py (ele contém o token de acesso) e use o painel ' +
+      '"Qualidade" daquela aba.');
+    $('summary').textContent = 'Sessão administrativa não encontrada nesta aba';
+    return;
+  }
   try {
     const defaults = await api('/api/session', {});
     $('database-path').textContent = defaults.database;
@@ -450,6 +464,11 @@ async function initialize() {
     connected = true;
     updateControls();
     pollState();
+    if (pendingQuality.system && systems.some((system) => system.id === pendingQuality.system)) {
+      $('quality-system').value = pendingQuality.system;
+      await loadQuality();
+      focusQualityTest(pendingQuality.test);
+    }
   } catch (error) {
     notice(error.message);
     $('summary').textContent = 'Não foi possível conectar';
@@ -507,5 +526,193 @@ $('refresh-history').onclick = async () => {
 $('cleanup-artifacts').onclick = cleanupArtifacts;
 $('tab-log').onclick = showLogTab;
 $('tab-errors').onclick = showErrorsTab;
+
+// ---- Gestão da qualidade ---------------------------------------------------
+let qualityState = null;
+
+function element(tag, options = {}, children = []) {
+  const node = document.createElement(tag);
+  Object.entries(options).forEach(([key, value]) => {
+    if (key === 'text') node.textContent = value;
+    else if (key === 'className') node.className = value;
+    else node.setAttribute(key, value);
+  });
+  node.append(...children);
+  return node;
+}
+
+function qualityQuarantined(stableId) {
+  return (qualityState?.quarantine || []).some((item) => item.stable_id === stableId);
+}
+
+async function quarantinePrompt(systemId, test) {
+  const reason = prompt(`Motivo para colocar em quarentena:\n${test.test_name}`, '');
+  if (reason === null) return;
+  try {
+    await api('/api/quality/quarantine', {
+      system_id: systemId, stable_id: test.stable_id, quarantined: true, reason,
+    });
+    await loadQuality();
+  } catch (error) {
+    notice(error.message);
+  }
+}
+
+function renderFailing(systemId) {
+  const list = $('quality-failing');
+  list.replaceChildren();
+  const failing = qualityState.failing;
+  const untriaged = failing.filter((test) => !test.triage).length;
+  $('quality-failing-status').textContent = failing.length
+    ? `${failing.length} falha(s) · ${untriaged} sem triagem`
+    : 'Nenhuma falha na execução mais recente.';
+
+  failing.forEach((test) => {
+    const info = element('div', {className: 'item-text'});
+    const title = element('strong', {text: test.test_name});
+    if (test.triage) title.append(element('span', {className: 'quality-badge', text: test.triage.category_label}));
+    else title.append(element('span', {className: 'quality-badge warn', text: 'Sem triagem'}));
+    if (qualityQuarantined(test.stable_id)) title.append(element('span', {className: 'quality-badge', text: 'Quarentena'}));
+    info.append(title, element('small', {text: test.suite_name || ''}));
+    if (test.message) info.append(element('span', {className: 'quality-message', text: test.message}));
+
+    const category = element('select', {'aria-label': 'Causa da falha'});
+    Object.entries(qualityState.categories).forEach(([value, label]) => category.add(new Option(label, value)));
+    category.value = test.triage?.category || 'under_analysis';
+    const owner = element('input', {placeholder: 'Responsável', 'aria-label': 'Responsável'});
+    owner.value = test.triage?.owner || '';
+    const ticket = element('input', {placeholder: 'Ticket (ex.: BUG-123 ou URL)', 'aria-label': 'Ticket'});
+    ticket.value = test.triage?.ticket || '';
+    const comment = element('textarea', {placeholder: 'Comentário', 'aria-label': 'Comentário'});
+    comment.value = test.triage?.comment || '';
+    const save = element('button', {className: 'secondary', type: 'button', text: 'Salvar triagem'});
+    save.onclick = async () => {
+      try {
+        await api('/api/quality/triage', {
+          system_id: systemId, stable_id: test.stable_id, execution_id: qualityState.execution_id,
+          category: category.value, owner: owner.value, ticket: ticket.value, comment: comment.value,
+        });
+        await loadQuality();
+      } catch (error) {
+        notice(error.message);
+      }
+    };
+    const actions = element('div', {className: 'quality-actions'}, [save]);
+    if (test.triage) {
+      const clear = element('button', {className: 'secondary', type: 'button', text: 'Limpar triagem'});
+      clear.onclick = async () => {
+        try {
+          await api('/api/quality/triage', {system_id: systemId, stable_id: test.stable_id, remove: true});
+          await loadQuality();
+        } catch (error) {
+          notice(error.message);
+        }
+      };
+      actions.append(clear);
+    }
+    if (!qualityQuarantined(test.stable_id)) {
+      const quarantine = element('button', {className: 'secondary', type: 'button', text: 'Quarentena'});
+      quarantine.onclick = () => quarantinePrompt(systemId, test);
+      actions.append(quarantine);
+    }
+    const form = element('div', {className: 'quality-form'}, [category, owner, ticket, element('span'), comment, actions]);
+    info.append(form);
+    const item = element('li', {}, [info]);
+    item.dataset.stableId = test.stable_id;
+    list.append(item);
+  });
+}
+
+function renderFlaky(systemId) {
+  const list = $('quality-flaky');
+  list.replaceChildren();
+  const flaky = qualityState.flaky.filter((test) => !qualityQuarantined(test.stable_id));
+  $('quality-flaky-status').textContent = flaky.length
+    ? `${flaky.length} teste(s) oscilaram nas execuções recentes.`
+    : 'Nenhum teste instável fora da quarentena.';
+  flaky.forEach((test) => {
+    const info = element('div', {className: 'item-text'}, [
+      element('strong', {text: test.test_name}),
+      element('small', {text: `${test.suite_name} · ${test.flips} oscilações · estabilidade ${test.stability}%`}),
+    ]);
+    const button = element('button', {className: 'secondary', type: 'button', text: 'Quarentena'});
+    button.onclick = () => quarantinePrompt(systemId, test);
+    list.append(element('li', {}, [info, button]));
+  });
+}
+
+function renderQuarantine(systemId) {
+  const list = $('quality-quarantine');
+  list.replaceChildren();
+  const items = qualityState.quarantine;
+  $('quality-quarantine-status').textContent = items.length
+    ? `${items.length} teste(s) fora da taxa de aprovação efetiva.`
+    : 'Nenhum teste em quarentena.';
+  items.forEach((item) => {
+    const days = Math.floor((Date.now() - Date.parse(item.created_at)) / 86400000);
+    const info = element('div', {className: 'item-text'}, [
+      element('strong', {text: item.stable_id}),
+      element('small', {text: `${item.reason} · há ${Number.isFinite(days) ? days : '?'} dia(s)`}),
+    ]);
+    const button = element('button', {className: 'secondary', type: 'button', text: 'Retirar'});
+    button.onclick = async () => {
+      try {
+        await api('/api/quality/quarantine', {system_id: systemId, stable_id: item.stable_id, quarantined: false});
+        await loadQuality();
+      } catch (error) {
+        notice(error.message);
+      }
+    };
+    list.append(element('li', {}, [info, button]));
+  });
+}
+
+async function loadQuality() {
+  const systemId = $('quality-system').value;
+  $('quality-content').hidden = !systemId;
+  if (!systemId) return;
+  try {
+    qualityState = await api(`/api/quality?system_id=${encodeURIComponent(systemId)}`);
+  } catch (error) {
+    notice(error.message);
+    return;
+  }
+  const target = qualityState.system.automation_target;
+  $('quality-target').value = target || '';
+  $('quality-target-status').textContent = target
+    ? `${qualityState.system.tests} de ${target} cenários automatizados (${Math.round(100 * qualityState.system.tests / target)}%).`
+    : 'Sem meta definida.';
+  renderFailing(systemId);
+  renderFlaky(systemId);
+  renderQuarantine(systemId);
+}
+
+function focusQualityTest(stableId) {
+  if (!stableId) {
+    $('quality-panel').scrollIntoView({block: 'start'});
+    return;
+  }
+  const item = [...$('quality-failing').children].find((li) => li.dataset.stableId === stableId);
+  const target = item || $('quality-panel');
+  target.scrollIntoView({block: 'center'});
+  if (item) {
+    item.classList.add('quality-focus');
+    item.querySelector('select')?.focus();
+  }
+}
+
+$('quality-system').onchange = loadQuality;
+$('quality-target-save').onclick = async () => {
+  const systemId = $('quality-system').value;
+  const raw = $('quality-target').value.trim();
+  try {
+    await api('/api/quality/target', {
+      system_id: systemId, automation_target: raw ? Number.parseInt(raw, 10) : null,
+    });
+    await loadQuality();
+  } catch (error) {
+    $('quality-target-status').textContent = error.message;
+  }
+};
 
 initialize();

@@ -11,6 +11,17 @@ const overviewPeriod = document.querySelector('#overview-period');
 const overviewStartDate = document.querySelector('#overview-start-date');
 const overviewEndDate = document.querySelector('#overview-end-date');
 const overviewVersion = document.querySelector('#overview-version');
+const overviewGranularity = document.querySelector('#overview-granularity');
+const inventoryPanel = document.querySelector('#inventory-panel');
+const inventoryChart = document.querySelector('#inventory-chart');
+const inventoryLabels = document.querySelector('#inventory-labels');
+const compareSystem = document.querySelector('#compare-system');
+const compareBase = document.querySelector('#compare-base');
+const compareTarget = document.querySelector('#compare-target');
+const compareRun = document.querySelector('#compare-run');
+const compareStatus = document.querySelector('#compare-status');
+const compareResult = document.querySelector('#compare-result');
+let applicationsById = new Map();
 const overviewCustomDateLabels = document.querySelectorAll('.overview-custom-date');
 const systemsList = document.querySelector('#systems');
 const reportSection = document.querySelector('#report-section');
@@ -53,16 +64,28 @@ function setTheme(theme) {
   }
 }
 
-function makeCard(label, value) {
+function makeCard(label, value, detail = '', alert = false) {
   const card = document.createElement('div');
   const strong = document.createElement('strong');
   const small = document.createElement('small');
 
-  card.className = 'card';
+  card.className = alert ? 'card card-alert' : 'card';
   strong.textContent = value;
   small.textContent = label;
   card.append(strong, small);
+  if (detail) {
+    const extra = document.createElement('span');
+    extra.className = 'card-detail';
+    extra.textContent = detail;
+    card.append(extra);
+  }
   return card;
+}
+
+function signed(value, digits = 0) {
+  const number = Number(value) || 0;
+  const text = formatNumber(Math.abs(number), digits);
+  return number > 0 ? `+${text}` : number < 0 ? `−${text}` : '0';
 }
 
 function formatNumber(value, digits = 1) {
@@ -251,6 +274,7 @@ async function loadOverview(period = overviewPeriod.value) {
   }
   const versionValue = overviewVersion?.value.trim();
   if (versionValue) params.set('version', versionValue);
+  if (overviewGranularity?.value) params.set('granularity', overviewGranularity.value);
 
   const response = await fetch(
     `/public/api/overview?${params.toString()}`,
@@ -268,25 +292,133 @@ async function loadOverview(period = overviewPeriod.value) {
   const data = await response.json();
   if (requestId !== overviewRequest) return;
 
-  summary.replaceChildren(
-    makeCard('Sistemas', data.applications.length),
-    makeCard('Cenários nas execuções mais recentes', data.latest.total),
-    makeCard('Aprovados', data.latest.passed),
-    makeCard('Falhas', data.latest.failed),
-    makeCard('Aprovação', `${formatNumber(data.latest.pass_rate)}%`)
-  );
+  const indicators = data.indicators || {};
+  const health = indicators.health || {};
+  const effective = indicators.effective || data.latest;
+  const coverage = indicators.coverage || {};
+  const cards = [
+    makeCard(
+      'Sistemas',
+      data.applications.length,
+      `${health.healthy || 0} saudáveis · ${health.warning || 0} atenção · ${health.critical || 0} críticos`
+    ),
+    makeCard(
+      'Cenários automatizados',
+      formatNumber(data.latest.total, 0),
+      `${signed(indicators.tests_growth)} no período`
+    ),
+    makeCard(
+      'Aprovação efetiva',
+      `${formatNumber(effective.pass_rate)}%`,
+      indicators.quarantined_tests
+        ? `${indicators.quarantined_tests} em quarentena · bruta ${formatNumber(data.latest.pass_rate)}%`
+        : `${data.latest.passed} aprovados de ${data.latest.total}`
+    ),
+    makeCard('Falhas', data.latest.failed, `${indicators.regressions || 0} regressão(ões) nova(s)`, data.latest.failed > 0),
+    makeCard('Testes instáveis', indicators.flaky_tests || 0, 'nas execuções recentes', (indicators.flaky_tests || 0) > 0),
+    makeCard(
+      'Sem execução recente',
+      indicators.stale_systems || 0,
+      'sistemas parados além do limite',
+      (indicators.stale_systems || 0) > 0
+    ),
+  ];
+  if (coverage.target) {
+    cards.push(makeCard(
+      'Cobertura da meta',
+      `${formatNumber(coverage.pct)}%`,
+      `${coverage.automated} de ${coverage.target} cenários (${coverage.systems} sistema(s) com meta)`
+    ));
+  }
+  summary.replaceChildren(...cards);
   summary.hidden = data.applications.length === 0;
   drawSystemsTrend(data.history_trend || []);
+  drawInventory(data.inventory || []);
+  applicationsById = new Map(data.applications.map((application) => [application.id, application]));
+  renderSystemsList();
 }
 
-function updateUrl(systemId) {
+function drawInventory(points) {
+  inventoryChart.replaceChildren();
+  inventoryLabels.replaceChildren();
+  inventoryPanel.hidden = points.length < 2;
+  if (points.length < 2) return;
+
+  const values = points.map((point) => point.tests);
+  const max = Math.max(...values);
+  const min = Math.min(...values);
+  const top = max + Math.max(1, Math.round((max - min) * 0.1));
+  const bottom = Math.max(0, min - Math.max(1, Math.round((max - min) * 0.1)));
+  const span = top - bottom || 1;
+  const xFor = (index) => 56 + (index / (points.length - 1)) * 620;
+  const yFor = (value) => 16 + (1 - (value - bottom) / span) * 150;
+
+  [bottom, Math.round((bottom + top) / 2), top].forEach((value) => {
+    const y = yFor(value);
+    const line = svgElement('line', {x1: 50, x2: 690, y1: y, y2: y, class: 'chart-grid'});
+    const label = svgElement('text', {x: 0, y: y + 4, class: 'chart-axis-label'});
+    label.textContent = formatNumber(value, 0);
+    inventoryChart.append(line, label);
+  });
+  const coords = points.map((point, index) => `${xFor(index)},${yFor(point.tests)}`);
+  inventoryChart.append(svgElement('polygon', {
+    class: 'inventory-area',
+    points: `${xFor(0)},${yFor(bottom)} ${coords.join(' ')} ${xFor(points.length - 1)},${yFor(bottom)}`,
+  }));
+  inventoryChart.append(svgElement('polyline', {class: 'inventory-line', points: coords.join(' ')}));
+  points.forEach((point, index) => {
+    const circle = svgElement('circle', {
+      cx: xFor(index), cy: yFor(point.tests), r: 3.5, class: 'inventory-point', tabindex: 0, role: 'img',
+    });
+    const title = svgElement('title');
+    title.textContent = `${formatDate(point.date)} · ${point.tests} cenários em ${point.systems} sistema(s)`;
+    circle.setAttribute('aria-label', title.textContent);
+    circle.append(title);
+    inventoryChart.append(circle);
+  });
+  const first = document.createElement('span');
+  const last = document.createElement('span');
+  first.textContent = formatDate(points[0].date);
+  last.textContent = formatDate(points[points.length - 1].date);
+  inventoryLabels.append(first, last);
+}
+
+function renderSystemsList() {
+  systemsList.replaceChildren(...loadedSystems.map(renderSystemCard));
+}
+
+function updateUrl(systemId, hash = '') {
   const url = new URL(location.href);
   if (systemId) url.searchParams.set('system', systemId);
   else url.searchParams.delete('system');
+  // O hash guarda a aba e o teste abertos dentro do relatório (#aba=…&teste=…).
+  url.hash = systemId ? hash : '';
   history.replaceState(null, '', url);
 }
 
-function showReport(systemId, systemName) {
+function reportHash(hash) {
+  // Aceita só os parâmetros que o relatório conhece.
+  const params = new URLSearchParams(String(hash || '').replace(/^#/, ''));
+  const clean = new URLSearchParams();
+  ['aba', 'teste'].forEach((key) => { if (params.get(key)) clean.set(key, params.get(key)); });
+  const text = clean.toString();
+  return text ? `#${text}` : '';
+}
+
+async function copyToClipboard(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_) {
+    // Sem permissão de área de transferência: o link é mostrado para cópia manual.
+  }
+  window.prompt('Copie o link:', text);
+  return false;
+}
+
+function showReport(systemId, systemName, keepHash = false) {
   if (!systemId) {
     reportSection.hidden = true;
     report.removeAttribute('src');
@@ -303,8 +435,9 @@ function showReport(systemId, systemName) {
   reportStatus.textContent = 'Carregando relatório detalhado…';
 
   // The query value prevents the browser from reusing an old rendered report after an import.
-  report.src = `/public/reports/${encodeURIComponent(systemId)}?v=${Date.now()}`;
-  updateUrl(systemId);
+  const hash = keepHash ? reportHash(location.hash) : '';
+  report.src = `/public/reports/${encodeURIComponent(systemId)}?v=${Date.now()}${hash}`;
+  updateUrl(systemId, hash);
 }
 
 function syncThemeWithReport() {
@@ -316,10 +449,34 @@ function syncThemeWithReport() {
 }
 
 function handleThemeMessage(event) {
-  if (event.source !== report.contentWindow || !event.data || event.data.type !== 'robot-report-theme') {
-    return;
+  if (event.source !== report.contentWindow || !event.data) return;
+  const systemId = select.value;
+  if (event.data.type === 'robot-report-theme') {
+    setTheme(event.data.theme);
+  } else if (event.data.type === 'robot-report-location' && systemId) {
+    updateUrl(systemId, reportHash(event.data.hash));
+  } else if (event.data.type === 'robot-report-copy-link' && systemId) {
+    const url = new URL(location.href);
+    url.searchParams.set('system', systemId);
+    url.hash = reportHash(event.data.hash);
+    copyToClipboard(url.toString()).then((ok) => {
+      report.contentWindow?.postMessage({type: 'robot-report-link-copied', ok}, '*');
+    });
   }
-  setTheme(event.data.theme);
+}
+
+function metric(label, value) {
+  const span = document.createElement('span');
+  const strong = document.createElement('b');
+  strong.textContent = value;
+  span.append(strong, label);
+  return span;
+}
+
+function daysLabel(days) {
+  if (days === null || days === undefined) return '—';
+  if (days < 1) return 'hoje';
+  return `${Math.floor(days)} dia(s)`;
 }
 
 function renderSystemCard(system) {
@@ -327,6 +484,7 @@ function renderSystemCard(system) {
   const button = document.createElement('button');
   const name = document.createElement('strong');
   const detail = document.createElement('small');
+  const application = applicationsById.get(system.id);
 
   button.type = 'button';
   name.textContent = system.name;
@@ -334,7 +492,57 @@ function renderSystemCard(system) {
     `ID: ${system.id} · ${system.executions} execução(ões) · ` +
     `versão ${system.system_version || 'não informada'} · Abrir relatório`
   );
+  if (application?.health) {
+    const badge = document.createElement('span');
+    badge.className = `health-badge health-${application.health.status}`;
+    badge.textContent = application.health.label;
+    item.classList.add(`is-${application.health.status}`);
+    button.append(badge);
+  }
   button.append(name, detail);
+  if (application) {
+    const metrics = document.createElement('div');
+    metrics.className = 'system-metrics';
+    metrics.append(
+      metric('aprovação efetiva', `${formatNumber(application.effective.pass_rate)}%`),
+      metric('cenários', `${application.total} (${signed(application.tests_delta)})`),
+      metric('última execução', daysLabel(application.days_since_last)),
+      metric('instáveis', application.flaky_count),
+    );
+    if (application.coverage_pct !== null && application.coverage_pct !== undefined) {
+      metrics.append(metric('da meta', `${formatNumber(application.coverage_pct)}%`));
+    }
+    if (application.critical) {
+      metrics.append(metric(`críticos (${application.critical.tags.join(', ')})`, `${formatNumber(application.critical.pass_rate)}%`));
+    }
+    if (application.quarantined_count) {
+      metrics.append(metric('quarentena', application.quarantined_count));
+    }
+    button.append(metrics);
+    if (application.health?.reasons?.length) {
+      const reasons = document.createElement('ul');
+      reasons.className = 'system-reasons';
+      application.health.reasons.forEach((reason) => {
+        const li = document.createElement('li');
+        li.textContent = reason;
+        reasons.append(li);
+      });
+      button.append(reasons);
+    }
+    const trace = application.metadata || {};
+    const traceParts = [
+      trace.environment && `ambiente ${trace.environment}`,
+      trace.branch && `branch ${trace.branch.replace(/^refs\/heads\//, '')}`,
+      trace.commit && `commit ${trace.commit.slice(0, 8)}`,
+      trace.build_id && `build ${trace.build_id}`,
+    ].filter(Boolean);
+    if (traceParts.length) {
+      const traceLine = document.createElement('div');
+      traceLine.className = 'system-trace';
+      traceLine.textContent = traceParts.join(' · ');
+      button.append(traceLine);
+    }
+  }
   button.addEventListener('click', () => {
     select.value = system.id;
     showReport(system.id, system.name);
@@ -355,8 +563,9 @@ async function loadSystems() {
       `${system.name} · ${system.id} (${system.executions} execuções)`,
       system.id
     ));
-    systemsList.append(renderSystemCard(system));
+    if (system.executions > 1) compareSystem.add(new Option(system.name, system.id));
   });
+  renderSystemsList();
 
   select.disabled = false;
   statusText.textContent = loadedSystems.length
@@ -367,7 +576,7 @@ async function loadSystems() {
   const requestedSystem = loadedSystems.find((system) => system.id === requestedId);
   if (requestedSystem) {
     select.value = requestedId;
-    showReport(requestedId, requestedSystem.name);
+    showReport(requestedId, requestedSystem.name, true);
   }
 }
 
@@ -516,6 +725,7 @@ function triggerOverviewReload() {
 overviewPeriod.addEventListener('change', triggerOverviewReload);
 if (overviewStartDate) overviewStartDate.addEventListener('change', triggerOverviewReload);
 if (overviewEndDate) overviewEndDate.addEventListener('change', triggerOverviewReload);
+if (overviewGranularity) overviewGranularity.addEventListener('change', triggerOverviewReload);
 if (overviewVersion) {
   let versionDebounce = null;
   overviewVersion.addEventListener('input', () => {
@@ -563,5 +773,121 @@ window.addEventListener('keydown', (event) => {
   }
 });
 
-initialize();
+// ---- Comparação de execuções ---------------------------------------------
+function executionLabel(execution) {
+  const date = new Date(execution.timestamp).toLocaleString('pt-BR');
+  return `${date} · v${execution.system_version} · ${formatNumber(execution.pass_rate)}%`;
+}
 
+async function loadCompareExecutions() {
+  compareResult.hidden = true;
+  compareStatus.hidden = true;
+  compareBase.replaceChildren();
+  compareTarget.replaceChildren();
+  compareBase.disabled = compareTarget.disabled = compareRun.disabled = true;
+  const systemId = compareSystem.value;
+  if (!systemId) return;
+
+  const response = await fetch(`/public/api/systems/${encodeURIComponent(systemId)}/executions`, {cache: 'no-store'});
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    compareStatus.hidden = false;
+    compareStatus.textContent = data.error || 'Não foi possível carregar as execuções.';
+    return;
+  }
+  data.executions.forEach((execution) => {
+    compareBase.add(new Option(executionLabel(execution), execution.execution_id));
+    compareTarget.add(new Option(executionLabel(execution), execution.execution_id));
+  });
+  if (data.executions.length > 1) compareBase.selectedIndex = 1;
+  compareBase.disabled = compareTarget.disabled = compareRun.disabled = data.executions.length < 2;
+}
+
+function compareGroup(title, items, describe) {
+  const group = document.createElement('div');
+  const heading = document.createElement('h3');
+  const list = document.createElement('ul');
+  group.className = 'compare-group';
+  heading.textContent = `${title} (${items.length})`;
+  items.slice(0, 50).forEach((item) => {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    const extra = document.createElement('small');
+    name.textContent = item.test_name;
+    extra.textContent = ` · ${item.suite_name}${describe ? ` · ${describe(item)}` : ''}`;
+    li.append(name, extra);
+    list.append(li);
+  });
+  if (items.length > 50) {
+    const li = document.createElement('li');
+    li.textContent = `… e mais ${items.length - 50}`;
+    list.append(li);
+  }
+  group.append(heading, list);
+  return group;
+}
+
+function compareTile(label, value, positiveIsGood = true) {
+  const tile = document.createElement('div');
+  const strong = document.createElement('b');
+  const small = document.createElement('small');
+  const number = Number(value) || 0;
+  strong.textContent = signed(number, 1);
+  if (number) strong.className = (number > 0) === positiveIsGood ? 'positive' : 'negative';
+  small.textContent = label;
+  tile.append(strong, small);
+  return tile;
+}
+
+async function runCompare() {
+  const systemId = compareSystem.value;
+  const params = new URLSearchParams({base: compareBase.value, target: compareTarget.value});
+  compareStatus.hidden = false;
+  compareStatus.textContent = 'Comparando…';
+  compareResult.hidden = true;
+  const response = await fetch(
+    `/public/api/systems/${encodeURIComponent(systemId)}/compare?${params}`,
+    {cache: 'no-store'}
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    compareStatus.textContent = data.error || 'Não foi possível comparar.';
+    return;
+  }
+  compareStatus.hidden = true;
+  const summaryGrid = document.createElement('div');
+  summaryGrid.className = 'compare-summary';
+  summaryGrid.append(
+    compareTile('p.p. de aprovação', data.delta.pass_rate),
+    compareTile('falhas', data.delta.failed, false),
+    compareTile('cenários', data.delta.total),
+    compareTile('segundos de duração', data.delta.elapsed_s, false),
+  );
+  const seconds = (item) => `${formatNumber(item.before_s)}s → ${formatNumber(item.after_s)}s`;
+  compareResult.replaceChildren(
+    summaryGrid,
+    compareGroup('Passaram a falhar', data.new_failures, (item) => (item.message || '').slice(0, 140)),
+    compareGroup('Corrigidos', data.fixed),
+    compareGroup('Continuam falhando', data.still_failing),
+    compareGroup('Testes novos', data.added, (item) => item.status),
+    compareGroup('Testes removidos', data.removed),
+    compareGroup('Ficaram mais lentos', data.slower, seconds),
+    compareGroup('Ficaram mais rápidos', data.faster, seconds),
+  );
+  compareResult.hidden = false;
+}
+
+compareSystem.addEventListener('change', () => {
+  loadCompareExecutions().catch((error) => {
+    compareStatus.hidden = false;
+    compareStatus.textContent = error.message;
+  });
+});
+compareRun.addEventListener('click', () => {
+  runCompare().catch((error) => {
+    compareStatus.hidden = false;
+    compareStatus.textContent = error.message;
+  });
+});
+
+initialize();

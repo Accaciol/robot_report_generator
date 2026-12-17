@@ -2,8 +2,22 @@
 from __future__ import annotations
 
 from datetime import datetime
+import os
 
 from models import ExecutionStats, HistoryEntry, SuiteResult
+
+MAX_SNAPSHOT_MESSAGE = 2000
+DEFAULT_FLAKY_WINDOW = 20
+
+
+def flaky_window() -> int | None:
+    """Number of recent executions analysed for flakiness (0 = whole history)."""
+    raw = os.environ.get("ROBOT_REPORT_FLAKY_WINDOW", str(DEFAULT_FLAKY_WINDOW))
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_FLAKY_WINDOW
+    return value if value > 0 else None
 
 
 class HistoryManager:
@@ -39,6 +53,10 @@ class HistoryManager:
                         "artifacts": sum(
                             len(keyword.artifacts) for keyword in test.keywords
                         ),
+                        # Mensagem só é útil (e só ocupa espaço) quando o teste falha.
+                        "message": (test.message or "")[:MAX_SNAPSHOT_MESSAGE]
+                        if test.is_failed else "",
+                        "tags": sorted({str(tag) for tag in test.tags}),
                     }
                 )
             for child in suite.suites:
@@ -49,8 +67,18 @@ class HistoryManager:
         return snapshots
 
     @staticmethod
-    def detect_flaky_tests(history: list[HistoryEntry]) -> list[dict[str, object]]:
-        """Identifica testes que alternaram entre PASS e FAIL ao longo do histórico."""
+    def detect_flaky_tests(
+        history: list[HistoryEntry], window: int | None | bool = True
+    ) -> list[dict[str, object]]:
+        """Identifica testes que alternaram entre PASS e FAIL nas execuções recentes.
+
+        ``window`` limita a análise às últimas N execuções; ``True`` usa
+        ROBOT_REPORT_FLAKY_WINDOW (padrão 20) e ``None`` analisa todo o histórico.
+        """
+        if window is True:
+            window = flaky_window()
+        if window:
+            history = history[-int(window):]
         if len(history) < 2:
             return []
 

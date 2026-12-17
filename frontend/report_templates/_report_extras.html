@@ -1,0 +1,341 @@
+<script>
+  // ---- Recursos complementares: links diretos, exportação, impressão,
+  // linha do tempo, filtros de falhas e acessibilidade da árvore ----
+  (function () {
+    var extrasData = {};
+    try {
+      extrasData = JSON.parse(document.getElementById('reportExtrasData').textContent || '{}');
+    } catch (error) { extrasData = {}; }
+    var inFrame = window.parent !== window;
+
+    function cssEscape(value) {
+      return window.CSS && CSS.escape ? CSS.escape(value) : String(value).replace(/["\\]/g, '\\$&');
+    }
+
+    function flash(button, text) {
+      if (!button) return;
+      var original = button.textContent;
+      button.textContent = text;
+      setTimeout(function () { button.textContent = original; }, 2000);
+    }
+
+    function copyText(text, button) {
+      function fallback() {
+        var area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.className = 'offscreen';
+        document.body.appendChild(area);
+        area.select();
+        var ok = false;
+        try { ok = document.execCommand('copy'); } catch (error) { ok = false; }
+        area.remove();
+        flash(button, ok ? '✓ Copiado' : 'Não foi possível copiar');
+      }
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(function () { flash(button, '✓ Copiado'); }, fallback);
+      } else {
+        fallback();
+      }
+    }
+
+    // ---- Links diretos: #aba=failures&teste=<id> ----
+    var locationState = { aba: '', teste: '' };
+    function parseHash(hash) {
+      var params = new URLSearchParams(String(hash || '').replace(/^#/, ''));
+      return { aba: params.get('aba') || '', teste: params.get('teste') || '' };
+    }
+    function hashFor(state) {
+      var params = new URLSearchParams();
+      if (state.aba) params.set('aba', state.aba);
+      if (state.teste) params.set('teste', state.teste);
+      var text = params.toString();
+      return text ? '#' + text : '';
+    }
+    window.reportUpdateLocation = function (state) {
+      locationState = { aba: state.aba || locationState.aba || '', teste: state.teste || '' };
+      var hash = hashFor(locationState);
+      try {
+        history.replaceState(null, '', location.pathname + location.search + hash);
+      } catch (error) {
+        // Documento isolado (sandbox): a página que o incorpora guarda o endereço.
+      }
+      if (inFrame) {
+        window.parent.postMessage({ type: 'robot-report-location', hash: hash }, '*');
+      }
+    };
+
+    var pendingLinkButton = null;
+    function copyLink(stableId, tab, button) {
+      var hash = hashFor({ aba: tab, teste: stableId });
+      if (inFrame) {
+        pendingLinkButton = button;
+        window.parent.postMessage({ type: 'robot-report-copy-link', hash: hash }, '*');
+        return;
+      }
+      copyText(location.href.split('#')[0] + hash, button);
+    }
+    window.addEventListener('message', function (event) {
+      if (!inFrame || event.source !== window.parent || !event.data) return;
+      if (event.data.type === 'robot-report-link-copied') {
+        flash(pendingLinkButton, event.data.ok ? '✓ Link copiado' : 'Link exibido');
+        pendingLinkButton = null;
+      }
+    });
+
+    function highlight(element) {
+      element.classList.add('flash-highlight');
+      setTimeout(function () { element.classList.remove('flash-highlight'); }, 2500);
+    }
+
+    function resetTreeFilters() {
+      var all = document.querySelector('#tab-dev .filter-btn[data-filter="ALL"]');
+      if (all && !all.classList.contains('active')) all.click();
+      var search = document.getElementById('treeSearch');
+      if (search && search.value) {
+        search.value = '';
+        search.dispatchEvent(new Event('input'));
+      }
+      document.querySelectorAll('#tagsFilterContainer .tag-pill.active').forEach(function (pill) { pill.click(); });
+    }
+
+    function revealTest(stableId, instant) {
+      var node = document.querySelector('#tab-dev .test-node[data-sid="' + cssEscape(stableId) + '"]');
+      if (!node) return false;
+      if (typeof window.reportShowDetailed === 'function') window.reportShowDetailed();
+      switchToTab('dev', { silent: true });
+      if (node.style.display === 'none') resetTreeFilters();
+      var parent = node.parentElement;
+      while (parent) {
+        if (parent.classList && parent.classList.contains('suite-node')) setNodeExpanded(parent, true);
+        parent = parent.parentElement;
+      }
+      setNodeExpanded(node, true);
+      var origin = node.dataset.status === 'FAIL' ? expandFailurePath(node) : null;
+      var target = origin || node;
+      target.scrollIntoView({ block: 'center', behavior: instant ? 'auto' : 'smooth' });
+      highlight(target);
+      window.reportUpdateLocation({ aba: 'dev', teste: stableId });
+      return true;
+    }
+
+    function focusFailure(stableId, instant) {
+      var card = document.querySelector('#currentFailures .failure-card[data-stable-id="' + cssEscape(stableId) + '"]');
+      if (!card) return false;
+      if (typeof window.reportShowDetailed === 'function') window.reportShowDetailed();
+      switchToTab('failures', { silent: true });
+      card.hidden = false;
+      card.scrollIntoView({ block: 'start', behavior: instant ? 'auto' : 'smooth' });
+      highlight(card);
+      window.reportUpdateLocation({ aba: 'failures', teste: stableId });
+      return true;
+    }
+
+    document.addEventListener('click', function (event) {
+      var reveal = event.target.closest('[data-reveal-test]');
+      if (reveal) {
+        event.preventDefault();
+        revealTest(reveal.dataset.revealTest);
+        return;
+      }
+      var link = event.target.closest('[data-copy-link]');
+      if (link) {
+        event.preventDefault();
+        event.stopPropagation();
+        copyLink(link.dataset.copyLink, link.dataset.linkTab || 'dev', link);
+        return;
+      }
+      var copy = event.target.closest('[data-copy-text]');
+      if (copy) {
+        copyText(copy.dataset.copyText, copy);
+      }
+    });
+
+    // ---- Teclado: elementos com role="button" respondem a Enter e Espaço ----
+    document.addEventListener('keydown', function (event) {
+      var element = event.target;
+      if (!element || element.tagName === 'BUTTON' || element.getAttribute('role') !== 'button') return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        element.click();
+      }
+    });
+
+    // ---- Filtros combinados das falhas ----
+    var causeSelect = document.getElementById('failureCauseFilter');
+    var tagSelect = document.getElementById('failureTagFilter');
+    var signatureSelect = document.getElementById('failureSignatureFilter');
+
+    // Mesma normalização de core/quality_insights.failure_signature.
+    window.reportFailureSignature = function (message) {
+      var lines = String(message || '').split(/\r?\n/);
+      var first = '';
+      for (var i = 0; i < lines.length; i++) { if (lines[i].trim()) { first = lines[i]; break; } }
+      var signature = first.trim()
+        .replace(/'[^']*'|"[^"]*"/g, "'…'")
+        .replace(/\b[0-9a-f]{8,}\b/gi, '#')
+        .replace(/\d+(?:[.,]\d+)*/g, 'N')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (signature.length > 160) signature = signature.slice(0, 160) + '…';
+      return signature || 'Sem mensagem de erro';
+    };
+
+    function fillSelect(select, counts, emptyLabel) {
+      if (!select) return;
+      var previous = select.value;
+      select.replaceChildren(new Option(emptyLabel, ''));
+      Object.keys(counts).sort().forEach(function (value) {
+        var label = value.length > 90 ? value.slice(0, 90) + '…' : value;
+        select.add(new Option(label + ' (' + counts[value] + ')', value));
+      });
+      select.value = counts[previous] ? previous : '';
+      select.closest('label').hidden = Object.keys(counts).length === 0;
+    }
+
+    window.reportPrepareFailureFilters = function (container) {
+      var causes = {}, tags = {}, signatures = {};
+      container.querySelectorAll('.failure-card').forEach(function (card) {
+        if (card.dataset.triage) causes[card.dataset.triage] = (causes[card.dataset.triage] || 0) + 1;
+        (card.dataset.tags || '').split('\n').forEach(function (tag) {
+          if (tag) tags[tag] = (tags[tag] || 0) + 1;
+        });
+        if (card.dataset.signature) signatures[card.dataset.signature] = (signatures[card.dataset.signature] || 0) + 1;
+      });
+      fillSelect(causeSelect, causes, 'Todas');
+      fillSelect(tagSelect, tags, 'Todas');
+      fillSelect(signatureSelect, signatures, 'Todos');
+      var wrapper = document.getElementById('failureFilters');
+      if (wrapper) wrapper.hidden = !Object.keys(causes).length && !Object.keys(tags).length && !Object.keys(signatures).length;
+    };
+
+    window.reportFailureMatches = function (card) {
+      if (causeSelect && causeSelect.value && card.dataset.triage !== causeSelect.value) return false;
+      if (tagSelect && tagSelect.value && (card.dataset.tags || '').split('\n').indexOf(tagSelect.value) === -1) return false;
+      if (signatureSelect && signatureSelect.value && card.dataset.signature !== signatureSelect.value) return false;
+      return true;
+    };
+
+    [causeSelect, tagSelect, signatureSelect].forEach(function (select) {
+      if (select) select.addEventListener('change', function () { window.reapplyFailureFilters && window.reapplyFailureFilters(); });
+    });
+
+    // ---- Exportação CSV (abre no Excel em português: ";" e BOM UTF-8) ----
+    function csvCell(value) {
+      var text = String(value === null || value === undefined ? '' : value);
+      // Impede que o Excel interprete o conteúdo como fórmula.
+      if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+      return '"' + text.replace(/"/g, '""') + '"';
+    }
+    function decimal(value) { return Number(value || 0).toFixed(2).replace('.', ','); }
+
+    function exportCsv() {
+      var selection = typeof window.reportSelection === 'function' ? window.reportSelection() : null;
+      var header = ['Suíte', 'Teste', 'Status', 'Duração (s)', 'Tags', 'Classificação', 'Causa (triagem)',
+                    'Responsável', 'Ticket', 'Quarentena', 'Mensagem'];
+      var rows;
+      var label = 'atual';
+      if (!selection || selection.isCurrent || !selection.history[selection.index]) {
+        rows = (extrasData['export'] || []).map(function (row) {
+          return [row.suite, row.test, row.status, decimal(row.elapsed_s), row.tags, row.classification,
+                  row.triage, row.owner, row.ticket, row.quarantined, row.message];
+        });
+      } else {
+        var entry = selection.history[selection.index];
+        label = String(entry.timestamp || '').slice(0, 10);
+        rows = (entry.tests || []).map(function (test) {
+          return [test.suite_name, test.test_name, test.status, decimal(test.elapsed_s),
+                  (test.tags || []).join(', '), '', '', '', '', '', test.message || ''];
+        });
+      }
+      var lines = [header].concat(rows).map(function (row) { return row.map(csvCell).join(';'); });
+      var blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'execucao_' + (extrasData.system_id || 'robot') + '_' + label + '.csv';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    }
+    var exportButton = document.getElementById('exportCsv');
+    if (exportButton) exportButton.addEventListener('click', exportCsv);
+
+    // ---- Impressão ----
+    var printButton = document.getElementById('printReport');
+    if (printButton) {
+      printButton.addEventListener('click', function () {
+        try { window.print(); } catch (error) { flash(printButton, 'Abra o relatório em nova aba para imprimir'); }
+      });
+    }
+
+    // ---- Linha do tempo (Gantt) ----
+    var timelineDrawn = false;
+    function svgNode(name, attributes) {
+      var node = document.createElementNS('http://www.w3.org/2000/svg', name);
+      Object.keys(attributes || {}).forEach(function (key) { node.setAttribute(key, attributes[key]); });
+      return node;
+    }
+    function drawTimeline() {
+      var container = document.getElementById('timelineChart');
+      var data = extrasData.timeline || {};
+      var rows = data.rows || [];
+      if (timelineDrawn || !container || !rows.length) return;
+      timelineDrawn = true;
+      var total = data.total_s || 1;
+      var rowHeight = 16, labelWidth = 280, chartWidth = 860, top = 22;
+      var height = top + rows.length * rowHeight + 8;
+      var svg = svgNode('svg', {
+        viewBox: '0 0 ' + (labelWidth + chartWidth + 30) + ' ' + height,
+        role: 'img',
+        'aria-label': 'Linha do tempo com ' + rows.length + ' testes em ' + total.toFixed(1) + ' segundos'
+      });
+      for (var i = 0; i <= 4; i++) {
+        var x = labelWidth + chartWidth * i / 4;
+        svg.appendChild(svgNode('line', { x1: x, x2: x, y1: top - 4, y2: height, 'class': 'tl-grid' }));
+        var tick = svgNode('text', { x: x, y: 12, 'class': 'tl-axis', 'text-anchor': 'middle' });
+        tick.textContent = (total * i / 4).toFixed(1) + 's';
+        svg.appendChild(tick);
+      }
+      rows.forEach(function (row, index) {
+        var y = top + index * rowHeight;
+        var label = svgNode('text', { x: labelWidth - 8, y: y + 11, 'class': 'tl-label', 'text-anchor': 'end' });
+        label.textContent = row.name.length > 42 ? row.name.slice(0, 41) + '…' : row.name;
+        var bar = svgNode('rect', {
+          x: labelWidth + chartWidth * row.start / total,
+          y: y + 2,
+          width: Math.max(2, chartWidth * row.elapsed / total),
+          height: rowHeight - 5,
+          rx: 2,
+          'class': 'tl-bar tl-' + String(row.status).replace(' ', '_'),
+          tabindex: 0,
+          role: 'button',
+          'aria-label': row.name + ': ' + row.status + ', início em ' + row.start.toFixed(1) + 's, duração ' + row.elapsed.toFixed(2) + 's'
+        });
+        var title = svgNode('title');
+        title.textContent = row.suite + ' › ' + row.name + '\n' + row.status + ' · início ' + row.start.toFixed(2) + 's · duração ' + row.elapsed.toFixed(2) + 's';
+        bar.appendChild(title);
+        bar.addEventListener('click', function () { revealTest(row.sid); });
+        svg.appendChild(label);
+        svg.appendChild(bar);
+      });
+      container.appendChild(svg);
+    }
+    var timelineSection = document.getElementById('timelineSection');
+    if (timelineSection) {
+      timelineSection.addEventListener('toggle', function () { if (timelineSection.open) drawTimeline(); });
+    }
+
+    // ---- Estado inicial a partir do endereço ----
+    if (window.reapplyFailureFilters) window.reapplyFailureFilters();
+    var initial = parseHash(location.hash);
+    locationState = initial;
+    if (initial.teste) {
+      var done = initial.aba === 'failures' ? focusFailure(initial.teste, true) : revealTest(initial.teste, true);
+      if (!done && initial.aba) switchToTab(initial.aba, { silent: true });
+    } else if (initial.aba) {
+      switchToTab(initial.aba, { silent: true });
+    }
+  })();
+</script>

@@ -18,7 +18,7 @@ from core.report_renderer import ReportRenderer
 from core.sqlite_store import SQLiteStore, default_database_path
 from core.webhook_notifier import notify_if_configured
 from core.xml_parser import RobotOutputParser
-from models import ReportData
+from models import EXECUTION_METADATA_FIELDS, ReportData
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger("robot_report_generator")
@@ -45,6 +45,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--system-version", default="não informada", help="Versão do produto testado")
     parser.add_argument("--execution-date", help="Data/hora ISO da execução; por padrão, usa o output.xml")
     parser.add_argument("--archive-zip", help=argparse.SUPPRESS)
+    traceability = parser.add_argument_group("rastreabilidade da execução (opcional)")
+    traceability.add_argument("--branch", help="Branch testada (ex.: refs/heads/main)")
+    traceability.add_argument("--commit", help="Commit testado")
+    traceability.add_argument("--build-id", help="Identificador do build/pipeline")
+    traceability.add_argument("--build-url", help="Link do build no Azure DevOps ou outro CI")
+    traceability.add_argument("--environment", help="Ambiente de execução (ex.: homologação)")
+    traceability.add_argument("--triggered-by", help="Pessoa ou processo que disparou a execução")
     parser.add_argument("--title", default="Relatório de Execução — Testes BDD",
                         help="Título exibido no cabeçalho e na aba do relatório")
     parser.add_argument("--fail-on-error", action="store_true",
@@ -75,6 +82,15 @@ def parse_args() -> argparse.Namespace:
     if args.input_zip and args.output_xml:
         parser.error("--output-xml não pode ser combinado com --zip")
     return args
+
+
+def execution_metadata(args: argparse.Namespace) -> dict[str, str]:
+    """Traceability fields given on the command line, without empty values."""
+    return {
+        field: str(getattr(args, field)).strip()
+        for field in EXECUTION_METADATA_FIELDS
+        if getattr(args, field, None) and str(getattr(args, field)).strip()
+    }
 
 
 def _history_for_report(store: SQLiteStore, system_id: str) -> list:
@@ -162,7 +178,8 @@ def _run(args: argparse.Namespace) -> int:
             imported = ImportService(database).import_source(
                 source, args.system_id, args.system_name, args.system_version,
                 args.execution_date, archive_source=args.archive_zip,
-                output_xml=output_xml if args.output_xml else None)
+                output_xml=output_xml if args.output_xml else None,
+                metadata=execution_metadata(args))
             execution_id = imported["execution_id"]
             execution_date = str(imported["execution_date"])
             inserted = bool(imported["inserted"])
@@ -213,6 +230,7 @@ def _run(args: argparse.Namespace) -> int:
         failure_classifications=failure_classifications,
         issue_url_pattern=args.issue_url,
         detailed_execution_id=execution_id if not args.no_history else None,
+        execution_metadata=execution_metadata(args),
     )
     out_path = ReportRenderer(base_dir=artifact_dir,
                               embed_artifacts=not args.no_embed_artifacts).render(report_data, args.report)

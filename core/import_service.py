@@ -241,6 +241,7 @@ class ImportService:
         system_name: str,
         system_version: str,
         execution_date: str | None = None,
+        metadata: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         with self.lock:
             self._cleanup_expired()
@@ -264,6 +265,7 @@ class ImportService:
                     stats,
                     execution_id,
                     staged_bundle=prepared.stage_dir,
+                    metadata=metadata,
                 )
                 return {
                     "inserted": inserted,
@@ -308,6 +310,7 @@ class ImportService:
         execution_date: str | None = None,
         archive_source: Path | str | None = None,
         output_xml: Path | str | None = None,
+        metadata: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         source = Path(source).expanduser().resolve()
         stage = self._new_stage()
@@ -351,6 +354,7 @@ class ImportService:
                 stats,
                 execution_id,
                 staged_bundle=stage,
+                metadata=metadata,
             )
             return {
                 "inserted": inserted,

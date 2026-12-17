@@ -67,10 +67,12 @@ class JobManager:
             execution_date = source.get("execution_date")
             archive_path = source.get("archive_path")
             cleanup_dir = source.get("cleanup_dir")
+            metadata = dict(source.get("metadata") or {})
         else:
             folder = source
             system_id = system_name = execution_date = archive_path = cleanup_dir = None
             system_version = "não informada"
+            metadata = {}
 
         return {
             "id": uuid.uuid4().hex,
@@ -84,6 +86,7 @@ class JobManager:
             "execution_date": execution_date,
             "archive_path": str(archive_path) if archive_path else None,
             "cleanup_dir": str(cleanup_dir) if cleanup_dir else None,
+            "metadata": metadata,
         }
 
     def start(self, sources: Iterable[Path | dict[str, Any]], database: Path | str) -> str:
@@ -151,6 +154,9 @@ class JobManager:
             command.extend(["--execution-date", item["execution_date"]])
         if item["archive_path"]:
             command.extend(["--archive-zip", item["archive_path"]])
+        for key, value in sorted((item.get("metadata") or {}).items()):
+            # "--opcao=valor" impede que um valor iniciado por "-" vire outra opção.
+            command.append(f"--{key.replace('_', '-')}={value}")
         return command
 
     def _run_item(self, run_id: str, item: dict[str, Any], database: str) -> None:

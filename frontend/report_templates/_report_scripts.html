@@ -50,14 +50,22 @@
   })();
 
   // ---- Tabs ----
-  function switchToTab(tabId) {
-    document.querySelectorAll('.tab-btn').forEach(function (b) { b.classList.remove('active'); });
-    document.querySelectorAll('.tab-panel').forEach(function (p) { p.classList.remove('active'); });
+  function switchToTab(tabId, options) {
     var targetBtn = document.querySelector('.tab-btn[data-tab="' + tabId + '"]');
     var targetPanel = document.getElementById('tab-' + tabId);
-    if (targetBtn && targetPanel) {
-      targetBtn.classList.add('active');
-      targetPanel.classList.add('active');
+    if (!targetBtn || !targetPanel) { return; }
+    document.querySelectorAll('.tab-btn').forEach(function (b) {
+      b.classList.remove('active');
+      b.setAttribute('aria-selected', 'false');
+      b.setAttribute('tabindex', '-1');
+    });
+    document.querySelectorAll('.tab-panel').forEach(function (p) { p.classList.remove('active'); });
+    targetBtn.classList.add('active');
+    targetBtn.setAttribute('aria-selected', 'true');
+    targetBtn.removeAttribute('tabindex');
+    targetPanel.classList.add('active');
+    if (!(options && options.silent) && typeof window.reportUpdateLocation === 'function') {
+      window.reportUpdateLocation({ aba: tabId, teste: '' });
     }
   }
 
@@ -65,13 +73,62 @@
     btn.addEventListener('click', function () {
       switchToTab(btn.dataset.tab);
     });
+    // Setas e Home/End movem o foco entre as abas (padrão WAI-ARIA).
+    btn.addEventListener('keydown', function (event) {
+      var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab-btn'));
+      var index = tabs.indexOf(btn);
+      var next = null;
+      if (event.key === 'ArrowRight') next = tabs[(index + 1) % tabs.length];
+      else if (event.key === 'ArrowLeft') next = tabs[(index - 1 + tabs.length) % tabs.length];
+      else if (event.key === 'Home') next = tabs[0];
+      else if (event.key === 'End') next = tabs[tabs.length - 1];
+      if (next) {
+        event.preventDefault();
+        switchToTab(next.dataset.tab);
+        next.focus();
+      }
+    });
   });
 
   // ---- Árvore expansível ----
+  function setNodeExpanded(node, expanded) {
+    node.classList.toggle('expanded', expanded);
+    var title = node.querySelector(':scope > [aria-expanded]');
+    if (title) { title.setAttribute('aria-expanded', String(expanded)); }
+    if (expanded) { loadNodeArtifacts(node); }
+  }
+
+  // Abre o caminho até a keyword que causou a falha e a destaca.
+  function expandFailurePath(testNode) {
+    var origin = null;
+    var current = testNode;
+    while (current) {
+      var container = current.querySelector(':scope > .test-children, :scope > .kw-children');
+      if (!container) { break; }
+      var failed = Array.prototype.filter.call(container.children, function (child) {
+        return child.classList.contains('kw-node') && child.classList.contains('kw-fail');
+      });
+      if (!failed.length) { break; }
+      // O último nó com falha é o que derrubou o teste (um TRY anterior pode ter sido tratado).
+      current = failed[failed.length - 1];
+      setNodeExpanded(current, true);
+      origin = current;
+    }
+    testNode.querySelectorAll('.kw-origin').forEach(function (node) { node.classList.remove('kw-origin'); });
+    if (origin) { origin.classList.add('kw-origin'); }
+    return origin;
+  }
+
   function toggleNode(el) {
     var node = el.parentElement;
-    var expanded = node.classList.toggle('expanded');
-    if (expanded) { loadNodeArtifacts(node); }
+    var expanded = !node.classList.contains('expanded');
+    setNodeExpanded(node, expanded);
+    if (expanded && node.classList.contains('test-node') && node.dataset.status === 'FAIL') {
+      expandFailurePath(node);
+    }
+    if (expanded && node.classList.contains('test-node') && typeof window.reportUpdateLocation === 'function') {
+      window.reportUpdateLocation({ aba: 'dev', teste: node.dataset.sid || '' });
+    }
   }
 
   function loadNodeArtifacts(node) {
@@ -88,8 +145,7 @@
   // ---- Expansão global da árvore ----
   function setTreeExpanded(expanded) {
     document.querySelectorAll('#tab-dev .suite-node, #tab-dev .test-node, #tab-dev .kw-node').forEach(function (node) {
-      node.classList.toggle('expanded', expanded);
-      if (expanded && node.classList.contains('kw-node')) { loadNodeArtifacts(node); }
+      setNodeExpanded(node, expanded);
     });
   }
 
@@ -188,7 +244,7 @@
     }
     lines.push('Mensagem de Erro:');
     lines.push(msg);
-    var text = lines.join('\\n');
+    var text = lines.join('\n');
 
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard.writeText(text).then(onCopied);
@@ -405,6 +461,18 @@
         applyFailureKindFilter();
       });
     });
+    window.reapplyFailureFilters = function () { applyFailureKindFilter(); };
+    // "Ver na árvore" precisa da execução com detalhes completos selecionada.
+    window.reportShowDetailed = function () {
+      if (detailedVersion < 0 || currentVersion === detailedVersion) return;
+      hiddenVersions.delete(detailedVersion);
+      currentVersion = detailedVersion;
+      refreshVersions();
+    };
+    // Usado pela exportação CSV para saber qual execução está selecionada.
+    window.reportSelection = function () {
+      return { history: history, index: currentVersion, isCurrent: currentVersion === detailedVersion };
+    };
     function saveVisibility() {
       try { localStorage.setItem(storageKey, JSON.stringify(Array.from(hiddenVersions))); }
       catch (error) { canPersist = false; }
@@ -533,9 +601,11 @@
       if (!container) return;
       var cards = Array.prototype.slice.call(container.querySelectorAll('.failure-card'));
       var visibleCount = 0;
+      if (typeof window.reportPrepareFailureFilters === 'function') { window.reportPrepareFailureFilters(container); }
       cards.forEach(function (card) {
         var kind = card.dataset.failureKind || 'new_failure';
-        var show = failureFilter === 'ALL' || kind === failureFilter;
+        var show = (failureFilter === 'ALL' || kind === failureFilter) &&
+          (typeof window.reportFailureMatches !== 'function' || window.reportFailureMatches(card));
         card.hidden = !show;
         if (show) visibleCount++;
       });
@@ -654,6 +724,8 @@
             card.className = 'failure-card kind-' + info.kind;
             card.dataset.stableId = test.stable_id;
             card.dataset.failureKind = info.kind;
+            card.dataset.tags = (test.tags || []).join('\n');
+            card.dataset.signature = typeof window.reportFailureSignature === 'function' ? window.reportFailureSignature(test.message || '') : '';
             card.innerHTML =
               '<div class="failure-header">' +
                 '<div><div class="failure-title-row"><h3>' + escapeHtml(test.test_name) + '</h3>' +
@@ -661,7 +733,7 @@
                 '<div class="failure-step">Suíte: ' + escapeHtml(test.suite_name) + '</div></div>' +
                 '<button class="copy-btn" type="button" data-history-test="' + escapeHtml(test.stable_id) + '">📈 Histórico</button>' +
               '</div>' +
-              '<div class="failure-message">Detalhes da mensagem não foram persistidos para esta versão histórica.</div>';
+              '<div class="failure-message">' + escapeHtml(test.message || 'Mensagem não registrada para esta execução (importada antes do armazenamento de mensagens).') + '</div>';
             historicalFailures.appendChild(card);
           });
         }
@@ -677,14 +749,27 @@
         if (!features[suiteName]) { features[suiteName] = { total: 0, pass: 0, fail: 0, skip: 0 }; }
         features[suiteName].total += 1;
         if (test.status === 'PASS') { features[suiteName].pass += 1; }
-        if (test.status === 'FAIL') { features[suiteName].fail += 1; }
+        if (test.status === 'FAIL') { features[suiteName].fail += 1; features[suiteName].failing = (features[suiteName].failing || []).concat([test.test_name]); }
         if (test.status === 'SKIP') { features[suiteName].skip += 1; }
       });
       body.innerHTML = '';
-      Object.keys(features).forEach(function (suiteName) {
+      var labels = { healthy: 'Saudável', warning: 'Atenção', critical: 'Crítica', empty: 'Sem cenários' };
+      var order = { critical: 0, warning: 1, healthy: 2, empty: 3 };
+      var rows = Object.keys(features).map(function (suiteName) {
         var feature = features[suiteName];
+        var rate = feature.total ? Math.round(1000 * feature.pass / feature.total) / 10 : 0;
+        var health = !feature.total ? 'empty' : (feature.fail && rate < 80 ? 'critical' : ((feature.fail || rate < 95) ? 'warning' : 'healthy'));
+        return { name: suiteName, feature: feature, rate: rate, health: health };
+      });
+      rows.sort(function (a, b) { return order[a.health] - order[b.health] || a.name.localeCompare(b.name); });
+      rows.forEach(function (item) {
+        var feature = item.feature;
         var row = document.createElement('tr');
-        row.innerHTML = '<td>' + escapeHtml(suiteName) + '</td><td>' + feature.total + '</td><td>' + feature.pass + '</td><td>' + feature.fail + '</td><td>' + feature.skip + '</td>';
+        row.innerHTML = '<td>' + escapeHtml(item.name) + '</td>' +
+          '<td><span class="feature-pill feature-' + item.health + '">' + labels[item.health] + '</span></td>' +
+          '<td><div class="rate-bar" role="img" aria-label="' + item.rate + '% de aprovação"><span style="width:' + item.rate + '%"></span></div><small>' + item.rate + '%</small></td>' +
+          '<td>' + feature.total + '</td><td>' + feature.pass + '</td><td>' + feature.fail + '</td><td>' + feature.skip + '</td>' +
+          '<td class="meta">' + escapeHtml((feature.failing || []).slice(0, 5).join(', ')) + '</td>';
         body.appendChild(row);
       });
     }

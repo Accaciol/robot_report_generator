@@ -12,6 +12,15 @@ services:
       - ROBOT_REPORT_ORIGIN=http://127.0.0.1:5000
       - ROBOT_REPORT_NO_BROWSER=1
       - ROBOT_REPORT_DATABASE=/app/data/report_history.sqlite3
+      # Indicadores de saúde (opcionais; valores padrão abaixo)
+      - ROBOT_REPORT_STALE_DAYS=7
+      - ROBOT_REPORT_HEALTH_WARNING=95
+      - ROBOT_REPORT_HEALTH_CRITICAL=80
+      - ROBOT_REPORT_CRITICAL_TAGS=critical,smoke
+      - ROBOT_REPORT_FLAKY_WINDOW=20
+      - ROBOT_REPORT_TIMEZONE=America/Sao_Paulo
+      # Token fixo da interface administrativa (defina em um arquivo .env)
+      - ROBOT_REPORT_ADMIN_TOKEN=${ROBOT_REPORT_ADMIN_TOKEN:-}
     volumes:
       - robot-report-data:/app/data
       - ../example:/app/example

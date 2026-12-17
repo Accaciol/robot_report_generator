@@ -6,9 +6,31 @@
     <div class="meta">Gerado em {{ generated_at }} · Versão: {{ system_version or version }} · Fonte: output.xml</div>
   </div>
   <div class="header-actions">
+    <button id="exportCsv" class="action-btn" type="button" title="Planilha com status, duração, tags, mensagem e triagem dos testes da execução selecionada">⬇️ Exportar CSV</button>
+    <button id="printReport" class="action-btn" type="button" title="Imprime a visão executiva e o resumo de falhas">🖨️ Imprimir</button>
+    {% if links.downloads %}
+    <details class="downloads-menu">
+      <summary class="action-btn">📦 Arquivos originais</summary>
+      <div class="downloads-list">
+        {% for item in links.downloads %}<a href="{{ item.url }}" download>{{ item.label }}</a>{% endfor %}
+      </div>
+    </details>
+    {% endif %}
     <button id="themeToggle" class="action-btn" type="button" aria-label="Alternar tema">🌙 Modo Escuro</button>
   </div>
 </header>
+
+{% if execution_metadata %}
+<div class="env-strip trace-strip" aria-label="Rastreabilidade da execução">
+  {% if execution_metadata.environment %}<span>🌐 <strong>Ambiente:</strong> {{ execution_metadata.environment }}</span>{% endif %}
+  {% if execution_metadata.branch %}<span>🌿 <strong>Branch:</strong> {{ execution_metadata.branch | replace('refs/heads/', '') }}</span>{% endif %}
+  {% if execution_metadata.commit %}<span>🔖 <strong>Commit:</strong> <code>{{ execution_metadata.commit[:10] }}</code></span>{% endif %}
+  {% if execution_metadata.build_id %}<span>🏗️ <strong>Build:</strong>
+    {% if execution_metadata.build_url and (execution_metadata.build_url.startswith('https://') or execution_metadata.build_url.startswith('http://')) %}<a href="{{ execution_metadata.build_url }}" target="_blank" rel="noopener noreferrer">{{ execution_metadata.build_id }}</a>{% else %}{{ execution_metadata.build_id }}{% endif %}
+  </span>{% endif %}
+  {% if execution_metadata.triggered_by %}<span>👤 <strong>Disparado por:</strong> {{ execution_metadata.triggered_by }}</span>{% endif %}
+</div>
+{% endif %}
 
 {% if environment %}
 <div class="env-strip">
@@ -37,22 +59,28 @@
   </details>
   <p id="noVisibleVersions" class="warn-box" role="status" hidden>Nenhuma execução visível. Selecione uma execução acima ou clique em Mostrar todas.</p>
 </div>
-<nav class="tabs">
-  <button class="tab-btn active" data-tab="po">Visão Executiva</button>
-  <button class="tab-btn" data-tab="dev">Visão Técnica</button>
-  <button class="tab-btn" data-tab="versions">Versões</button>
-  <button class="tab-btn" data-tab="failures">Resumo de Falhas (<span id="failuresTabCount">{{ stats.failed }}</span>)</button>
+<nav class="tabs" role="tablist" aria-label="Seções do relatório">
+  <button class="tab-btn active" data-tab="po" id="tabbtn-po" role="tab" aria-selected="true" aria-controls="tab-po">Visão Executiva</button>
+  <button class="tab-btn" data-tab="dev" id="tabbtn-dev" role="tab" aria-selected="false" aria-controls="tab-dev" tabindex="-1">Visão Técnica</button>
+  <button class="tab-btn" data-tab="versions" id="tabbtn-versions" role="tab" aria-selected="false" aria-controls="tab-versions" tabindex="-1">Versões</button>
+  <button class="tab-btn" data-tab="failures" id="tabbtn-failures" role="tab" aria-selected="false" aria-controls="tab-failures" tabindex="-1">Resumo de Falhas (<span id="failuresTabCount">{{ stats.failed }}</span>)</button>
 </nav>
 
 <main>
 
   <!-- ===================== ABA 1: VISÃO EXECUTIVA (PO) ===================== -->
-  <section id="tab-po" class="tab-panel active">
+  <section id="tab-po" role="tabpanel" aria-labelledby="tabbtn-po" class="tab-panel active">
     <div class="version-filter">
       <label for="versionSelectPo">Versão:</label>
       <select id="versionSelectPo" class="version-select"></select>
       <span class="version-context meta">Detalhes da execução atual</span>
     </div>
+    {% if extras.summary %}
+    <div class="panel-box summary-box" id="executiveSummary">
+      <h2>Resumo da execução</h2>
+      <ul>{% for sentence in extras.summary %}<li>{{ sentence }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
     <div class="cards">
       <div class="card">
         <div class="value" id="metricTotal">{{ stats.total }}</div>
@@ -100,6 +128,97 @@
       </div>
     </div>
 
+    {% if insights %}
+    <!-- Painel de qualidade: triagem, tempo de correção, assinaturas e tags -->
+    <div class="panel-box quality-panel" id="qualityPanel">
+      <h2>🧭 Qualidade da automação</h2>
+      <div class="quality-grid">
+        <div class="quality-tile">
+          <span class="health-pill health-{{ insights.health.status }}">{{ insights.health.label }}</span>
+          {% if insights.health.reasons %}<ul class="quality-reasons">{% for reason in insights.health.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}
+        </div>
+        <div class="quality-tile">
+          <strong>{{ insights.effective.pass_rate }}%</strong>
+          <small>Aprovação efetiva{% if insights.quarantined_count %} ({{ insights.quarantined_count }} em quarentena){% endif %}</small>
+        </div>
+        <div class="quality-tile">
+          <strong>{% if insights.mttr.mean_hours is not none %}{{ insights.mttr.mean_hours }} h{% else %}—{% endif %}</strong>
+          <small>Tempo médio de correção ({{ insights.mttr.episodes }} falha(s) resolvida(s){% if insights.mttr.median_hours is not none %}, mediana {{ insights.mttr.median_hours }} h{% endif %})</small>
+        </div>
+        <div class="quality-tile">
+          <strong>{{ insights.mttr.open_failures }}</strong>
+          <small>Testes vermelhos agora{% if insights.mttr.oldest_open_days is not none %} · o mais antigo há {{ insights.mttr.oldest_open_days }} dia(s){% endif %}</small>
+        </div>
+        <div class="quality-tile">
+          <strong>{{ insights.triage_summary.untriaged }} / {{ insights.triage_summary.failing }}</strong>
+          <small>Falhas sem triagem</small>
+        </div>
+        {% if insights.coverage_pct is not none %}
+        <div class="quality-tile">
+          <strong>{{ insights.coverage_pct }}%</strong>
+          <small>Da meta de {{ insights.automation_target }} cenários</small>
+        </div>
+        {% endif %}
+        <div class="quality-tile">
+          <strong>{{ '%+d' % insights.inventory.added_count if insights.inventory.added_count else 0 }} / {{ '-%d' % insights.inventory.removed_count if insights.inventory.removed_count else 0 }}</strong>
+          <small>Testes adicionados / removidos desde a execução anterior</small>
+        </div>
+      </div>
+
+      {% if insights.triage_summary.by_category %}
+      <h3>Causa das falhas atuais</h3>
+      <div class="quality-chips">
+        {% for label, count in insights.triage_summary.by_category.items() %}<span class="quality-chip">{{ label }}: <strong>{{ count }}</strong></span>{% endfor %}
+      </div>
+      {% endif %}
+
+      {% if insights.signatures %}
+      <h3>Falhas agrupadas por mensagem</h3>
+      <div class="table-responsive">
+        <table>
+          <thead><tr><th>Assinatura do erro</th><th>Testes</th><th>Exemplos</th></tr></thead>
+          <tbody>
+            {% for group in insights.signatures %}
+            <tr>
+              <td><code class="signature">{{ group.signature }}</code></td>
+              <td><strong>{{ group.count }}</strong></td>
+              <td>{% for t in group.tests[:3] %}{{ t.test_name }}{% if not loop.last %}, {% endif %}{% endfor %}{% if group.count > 3 %} …{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+
+      {% if insights.tags %}
+      <h3>Resultado por tag</h3>
+      <div class="table-responsive">
+        <table>
+          <thead><tr><th>Tag</th><th>Cenários</th><th>Aprovados</th><th>Falhas</th><th>Aprovação</th></tr></thead>
+          <tbody>
+            {% for tag in insights.tags %}
+            <tr{% if tag.critical %} class="critical-tag"{% endif %}>
+              <td>{{ tag.tag }}{% if tag.critical %} <span class="failure-badge regression">crítica</span>{% endif %}</td>
+              <td>{{ tag.total }}</td>
+              <td style="color:var(--pass);">{{ tag.passed }}</td>
+              <td style="color:var(--fail);">{{ tag.failed }}</td>
+              <td><strong>{{ tag.pass_rate }}%</strong></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+
+      {% if insights.quarantine %}
+      <h3>Testes em quarentena</h3>
+      <ul class="quality-list">
+        {% for item in insights.quarantine %}<li><strong>{{ item.stable_id }}</strong> — {{ item.reason }}{% if item.owner %} · {{ item.owner }}{% endif %} · desde {{ item.created_at[:10] }}</li>{% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+    {% endif %}
+
     <!-- Painel de Testes Flaky / Instáveis (se houver no histórico) -->
     {% if flaky_tests %}
     <div id="flakyPanel" class="panel-box" style="border-left: 4px solid var(--flaky);">
@@ -127,6 +246,29 @@
     </div>
     {% endif %}
 
+    {% if extras.slow_tests %}
+    <div class="panel-box" id="durationAnomalies">
+      <h2>🐢 Mais lentos que o normal</h2>
+      <p class="meta" style="margin-top:0;">Testes pelo menos {{ ((1.5 - 1) * 100)|int }}% e 2 s mais lentos que a própria mediana nas execuções anteriores (mínimo de 3 execuções).</p>
+      <div class="table-responsive">
+        <table>
+          <thead><tr><th>Teste</th><th>Suíte</th><th>Duração</th><th>Mediana</th><th>Variação</th></tr></thead>
+          <tbody>
+            {% for item in extras.slow_tests %}
+            <tr>
+              <td><button type="button" class="history-link-btn" data-history-test="{{ item.test.stable_id }}">{{ item.test.name }}</button></td>
+              <td>{{ item.test.suite_name }}</td>
+              <td>{{ "%.2f"|format(item.test.elapsed_s) }}s</td>
+              <td>{{ item.median_s }}s ({{ item.runs }} execuções)</td>
+              <td><strong class="duration-slow">{{ '%+d' % item.delta_pct }}%</strong></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
+
     <!-- Top 10 Testes Mais Lentos -->
     <div class="panel-box" id="slowestPanel">
       <h2>⏱️ Testes Mais Lentos (Top 10)</h2>
@@ -139,15 +281,17 @@
       <div class="table-responsive">
         <table>
           <thead>
-            <tr><th>Teste</th><th>Suíte</th><th>Status</th><th>Duração</th></tr>
+            <tr><th>Teste</th><th>Suíte</th><th>Status</th><th>Duração</th><th>vs mediana histórica</th></tr>
           </thead>
           <tbody>
             {% for t in slowest_tests[:10] %}
+            {% set anomaly = extras.anomalies.get(t.stable_id) %}
             <tr>
               <td><button type="button" class="history-link-btn" data-history-test="{{ t.stable_id }}">{{ t.name }}</button></td>
               <td>{{ t.suite_name }}</td>
               <td><span class="badge {{ t.status.value|replace(' ', '_') }}">{{ t.status.value }}</span></td>
               <td>{{ "%.2f"|format(t.elapsed_s) }}s</td>
+              <td>{% if anomaly %}<span class="{{ 'duration-slow' if anomaly.slow else 'meta' }}">{{ '%+d' % anomaly.delta_pct }}% (mediana {{ anomaly.median_s }}s)</span>{% else %}<span class="meta">sem histórico</span>{% endif %}</td>
             </tr>
             {% endfor %}
           </tbody>
@@ -156,22 +300,24 @@
     </div>
 
     <div class="panel-box">
-      <h2>Features Executadas</h2>
+      <h2>Funcionalidades</h2>
+      <p class="meta" style="margin-top:0;">Situação de cada funcionalidade (suíte com cenários), das que exigem atenção para as saudáveis.</p>
       <div class="table-responsive">
         <table>
-          <thead><tr><th>Feature</th><th>Cenários</th><th>Pass</th><th>Fail</th><th>Skip</th></tr></thead>
+          <thead><tr><th>Funcionalidade</th><th>Situação</th><th>Aprovação</th><th>Cenários</th><th>Pass</th><th>Fail</th><th>Skip</th><th>Cenários com falha</th></tr></thead>
           <tbody id="featuresTableBody">
-            {% for suite in suites recursive %}
-              {% if suite.tests %}
+            {% set feature_labels = {'healthy': 'Saudável', 'warning': 'Atenção', 'critical': 'Crítica', 'empty': 'Sem cenários'} %}
+            {% for feature in extras.features %}
               <tr>
-                <td>{{ suite.name }}</td>
-                <td>{{ suite.all_tests|length }}</td>
-                <td>{{ suite.status_summary.PASS }}</td>
-                <td>{{ suite.status_summary.FAIL }}</td>
-                <td>{{ suite.status_summary.SKIP }}</td>
+                <td>{{ feature.name }}</td>
+                <td><span class="feature-pill feature-{{ feature.health }}">{{ feature_labels[feature.health] }}</span>{% if feature.setup_failed %} <span class="meta">(setup falhou)</span>{% endif %}</td>
+                <td><div class="rate-bar" role="img" aria-label="{{ feature.pass_rate }}% de aprovação"><span style="width: {{ feature.pass_rate }}%"></span></div><small>{{ feature.pass_rate }}%</small></td>
+                <td>{{ feature.total }}</td>
+                <td>{{ feature.passed }}</td>
+                <td>{{ feature.failed }}</td>
+                <td>{{ feature.skipped }}</td>
+                <td class="meta">{{ feature.failing|join(', ') }}</td>
               </tr>
-              {% endif %}
-              {{ loop(suite.suites) }}
             {% endfor %}
           </tbody>
         </table>
@@ -180,7 +326,7 @@
   </section>
 
   <!-- ===================== ABA 2: VERSÕES ===================== -->
-  <section id="tab-versions" class="tab-panel">
+  <section id="tab-versions" role="tabpanel" aria-labelledby="tabbtn-versions" class="tab-panel">
     <div class="panel-box">
       <h2>Testes por versão</h2>
       <div class="version-toolbar">
@@ -215,7 +361,7 @@
   </section>
 
   <!-- ===================== ABA 3: VISÃO TÉCNICA (DEV) ===================== -->
-  <section id="tab-dev" class="tab-panel">
+  <section id="tab-dev" role="tabpanel" aria-labelledby="tabbtn-dev" class="tab-panel">
     <div class="panel-box">
       <div class="version-filter">
         <label for="versionSelectDev">Versão:</label>
@@ -261,19 +407,53 @@
       {% endif %}
 
       <div id="technicalVersionNotice" class="warn-box" style="display:none;">Esta execução possui apenas métricas e snapshots. Seus detalhes técnicos e evidências completos não estão disponíveis neste relatório.</div>
+
+      {% if extras.timeline.rows %}
+      <details class="tech-section" id="timelineSection">
+        <summary>🗓️ Linha do tempo da execução <span class="meta">({{ extras.timeline.rows|length }} testes em {{ "%.1f"|format(extras.timeline.total_s) }}s)</span></summary>
+        <p class="meta">Cada barra é um teste, posicionada pelo horário de início. Barras sobrepostas indicam execução em paralelo; espaços vazios indicam tempo fora dos testes (setup, teardown, espera).{% if extras.timeline.truncated %} Mostrando os primeiros {{ extras.timeline.rows|length }}; {{ extras.timeline.truncated }} testes omitidos.{% endif %}</p>
+        <div id="timelineChart" class="timeline-chart"></div>
+      </details>
+      {% endif %}
+
+      {% if extras.log_highlights %}
+      <details class="tech-section" id="logHighlights">
+        <summary>⚠️ Avisos e erros do log <span class="meta">({{ extras.log_highlights|length }})</span></summary>
+        <ul class="log-highlights">
+          {% for item in extras.log_highlights %}
+          <li class="level-{{ item.level }}">
+            <span class="log-level">{{ item.level }}</span>
+            <span class="log-text">{{ item.text }}</span>
+            <small class="meta">{{ item.suite }} › {{ item.test }} › {{ item.path }}</small>
+            {% if item.sid %}<button type="button" class="link-btn" data-reveal-test="{{ item.sid }}">🔎 Ver na árvore</button>{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+
       <h2>Árvore de Execução</h2>
 
-      {% macro render_keyword(kw) %}
-        <div class="kw-node">
-          <div class="kw-title" onclick="toggleNode(this)">
-            <span class="toggle-icon"></span>
-            {% if kw.gherkin_step %}<span class="gherkin">{{ kw.gherkin_step }}</span>{% else %}{{ kw.name }}{% endif %}
+      {% set kind_labels = {'SETUP': 'Setup', 'TEARDOWN': 'Teardown', 'FOR': 'FOR', 'ITERATION': 'Iteração', 'IF': 'IF', 'ELSE IF': 'ELSE IF', 'ELSE': 'ELSE', 'TRY': 'TRY', 'EXCEPT': 'EXCEPT', 'FINALLY': 'FINALLY', 'WHILE': 'WHILE', 'GROUP': 'Grupo', 'VAR': 'VAR', 'RETURN': 'RETURN', 'ERROR': 'Erro de sintaxe'} %}
+      {% macro render_keyword(kw, scope='') %}
+        {% set warnings = kw.log|selectattr('level', 'in', ['WARN', 'ERROR'])|list %}
+        <div class="kw-node kind-{{ kw.kind|replace(' ', '_') }}{% if kw.status.value == 'FAIL' %} kw-fail{% endif %}">
+          <div class="kw-title" role="button" tabindex="0" aria-expanded="false" onclick="toggleNode(this)">
+            <span class="toggle-icon" aria-hidden="true"></span>
+            {% if kw.kind != 'KEYWORD' %}<span class="kind-badge">{{ scope }}{{ kind_labels.get(kw.kind, kw.kind) }}</span>{% endif %}
+            {% if kw.gherkin_step %}<span class="gherkin">{{ kw.gherkin_step }}</span>{% elif kw.kind in ('KEYWORD', 'SETUP', 'TEARDOWN') %}{{ kw.name }}{% if kw.args %} <span class="kw-args">{{ kw.args|join('  ') }}</span>{% endif %}{% else %}<span class="control-name">{{ kw.name }}</span>{% endif %}
             <span class="badge {{ kw.status.value|replace(' ', '_') }}">{{ kw.status.value }}</span>
             <span class="meta" style="font-size:11px; margin-left:6px;">{{ "%.3f"|format(kw.elapsed_s) }}s</span>
+            {% if warnings %}<span class="log-flag" title="{{ warnings|length }} aviso(s) ou erro(s) no log">⚠️ {{ warnings|length }}</span>{% endif %}
           </div>
           <div class="kw-children">
             {% if kw.doc %}<div class="kw-detail">Doc: {{ kw.doc }}</div>{% endif %}
-            {% if kw.args %}<div class="kw-detail args-list">Args: {{ kw.args|join(", ") }}</div>{% endif %}
+            {% if kw.args and kw.kind not in ('KEYWORD', 'SETUP', 'TEARDOWN') %}<div class="kw-detail args-list">Args: {{ kw.args|join(", ") }}</div>{% endif %}
+            {% if kw.log %}
+            <div class="kw-log">
+              {% for message in kw.log %}<div class="log-line level-{{ message.level }}"><span class="log-level">{{ message.level }}</span><span class="log-text">{{ message.text }}</span></div>{% endfor %}
+            </div>
+            {% endif %}
             {% for artifact in kw.artifacts %}
               {% if artifact.kind == "image" and artifact.embedded_data_uri %}
                 <img class="artifact-img lazy-artifact zoomable-image" data-src="{{ artifact.embedded_data_uri }}" alt="Screenshot da execução">
@@ -282,12 +462,26 @@
               {% elif artifact.missing %}
                 <div class="artifact-missing">Evidência não encontrada: {{ artifact.original_path }}</div>
               {% elif artifact.kind == "video" %}
-                <a class="video-link" href="{{ artifact.original_path }}" target="_blank">🎬 Ver vídeo da execução</a>
+                <a class="video-link" href="{{ artifact.original_path }}" target="_blank" rel="noopener noreferrer">🎬 Ver vídeo da execução</a>
               {% endif %}
             {% endfor %}
             {% for child in kw.children %}{{ render_keyword(child) }}{% endfor %}
           </div>
         </div>
+      {% endmacro %}
+
+      {% macro render_diff(diff) %}
+        {% if diff.type == 'unified' %}
+          <div class="diff-block" aria-label="Diferença entre os textos">
+            {% for line in diff.lines %}<div class="diff-line diff-{{ line.kind }}">{{ line.text }}</div>{% endfor %}
+          </div>
+        {% else %}
+          <div class="diff-block diff-pair" aria-label="Valor obtido comparado ao esperado">
+            {% if diff.context %}<div class="meta">{{ diff.context }}</div>{% endif %}
+            <div><span class="diff-label">{{ diff.left_label }}</span><code>{{ diff.left[0] }}<mark class="diff-removed">{{ diff.left[1] }}</mark>{{ diff.left[2] }}</code></div>
+            <div><span class="diff-label">{{ diff.right_label }}</span><code>{{ diff.right[0] }}<mark class="diff-added">{{ diff.right[1] }}</mark>{{ diff.right[2] }}</code></div>
+          </div>
+        {% endif %}
       {% endmacro %}
 
       {% macro render_test_artifacts(keywords) %}
@@ -296,7 +490,7 @@
             {% if artifact.embedded_data_uri %}
               <div class="gallery-item">
                 <strong>{{ kw.name }}</strong>
-                {% if artifact.kind == "image" %}<img class="zoomable-image" src="{{ artifact.embedded_data_uri }}" alt="Screenshot de {{ kw.name }}">
+                {% if artifact.kind == "image" %}<img class="zoomable-image" loading="lazy" src="{{ artifact.embedded_data_uri }}" alt="Screenshot de {{ kw.name }}">
                 {% else %}<video controls src="{{ artifact.embedded_data_uri }}"></video>{% endif %}
               </div>
             {% elif artifact.missing %}
@@ -309,25 +503,28 @@
 
       {% macro render_suite(suite) %}
         <div class="suite-node">
-          <div class="suite-title" onclick="toggleNode(this)">
+          <div class="suite-title" role="button" tabindex="0" aria-expanded="false" onclick="toggleNode(this)">
             <div>
-              <span class="toggle-icon"></span>{{ suite.name }}
+              <span class="toggle-icon" aria-hidden="true"></span>{{ suite.name }}
               <span style="color:var(--muted); font-weight:400; font-size:12px;">({{ suite.all_tests|length }} cenários)</span>
             </div>
             <div>
-              <span class="badge PASS">{{ suite.status_summary.PASS }}</span>
-              <span class="badge FAIL">{{ suite.status_summary.FAIL }}</span>
-              {% if suite.status_summary.SKIP %}<span class="badge SKIP">{{ suite.status_summary.SKIP }}</span>{% endif %}
+              <span class="badge PASS" title="Passou">{{ suite.status_summary.PASS }}</span>
+              <span class="badge FAIL" title="Falhou">{{ suite.status_summary.FAIL }}</span>
+              {% if suite.status_summary.SKIP %}<span class="badge SKIP" title="Ignorado">{{ suite.status_summary.SKIP }}</span>{% endif %}
             </div>
           </div>
           <div class="suite-children">
+            {% if suite.message and suite.status == 'FAIL' %}<div class="failure-message suite-message"><strong>Falha na suíte:</strong> {{ suite.message }}</div>{% endif %}
+            {% for kw in suite.setup %}{{ render_keyword(kw, 'Suíte · ') }}{% endfor %}
             {% for test in suite.tests %}
-              <div class="test-node" data-status="{{ test.status.value }}" data-tags="{{ test.tags|join(' ')|lower }}" data-name="{{ test.name|lower }} {{ test.doc|lower }}">
-                <div class="test-title" onclick="toggleNode(this)">
+              <div class="test-node" data-sid="{{ test.stable_id }}" data-status="{{ test.status.value }}" data-tags="{{ test.tags|join(' ')|lower }}" data-name="{{ test.name|lower }} {{ test.doc|lower }}">
+                <div class="test-title" role="button" tabindex="0" aria-expanded="false" onclick="toggleNode(this)">
                   <div>
-                    <span class="toggle-icon"></span>{{ test.name }}
+                    <span class="toggle-icon" aria-hidden="true"></span>{{ test.name }}
                   </div>
                   <div>
+                    <button type="button" class="inline-history-btn" data-copy-link="{{ test.stable_id }}" data-link-tab="dev" onclick="event.stopPropagation()" title="Copiar link direto para este teste">🔗</button>
                     {% if history %}<button type="button" class="inline-history-btn" data-history-test="{{ test.stable_id }}" onclick="event.stopPropagation()">📈 Histórico</button>{% endif %}
                     <span class="meta" style="font-size:12px; margin-right:6px;">{{ "%.2f"|format(test.elapsed_s) }}s</span>
                     <span class="badge {{ test.status.value|replace(' ', '_') }}">{{ test.status.value }}</span>
@@ -339,18 +536,24 @@
                     <div class="kw-detail"><strong>Tags:</strong>
                       {% for tag in test.tags %}
                         {% if issue_url_pattern and ('-' in tag or '#' in tag) %}
-                          <a class="tag-pill tag-link" href="{{ issue_url_pattern.replace('{id}', tag) }}" target="_blank">🔗 {{ tag }}</a>
+                          <a class="tag-pill tag-link" href="{{ issue_url_pattern.replace('{id}', tag) }}" target="_blank" rel="noopener noreferrer">🔗 {{ tag }}</a>
                         {% else %}
                           <span class="tag-pill">{{ tag }}</span>
                         {% endif %}
                       {% endfor %}
                     </div>
                   {% endif %}
+                  {% if test.status.value == 'SKIP' %}<div class="skip-reason"><strong>Motivo do SKIP:</strong> {{ test.message or 'não informado' }}</div>{% endif %}
+                  {% if test.status.value == 'FAIL' %}
+                    <div class="failure-message">{{ test.message or "Sem mensagem de erro registrada." }}</div>
+                    {% if extras.diffs.get(test.stable_id) %}{{ render_diff(extras.diffs[test.stable_id]) }}{% endif %}
+                  {% endif %}
                   {% for kw in test.keywords %}{{ render_keyword(kw) }}{% endfor %}
                 </div>
               </div>
             {% endfor %}
             {% for child_suite in suite.suites %}{{ render_suite(child_suite) }}{% endfor %}
+            {% for kw in suite.teardown %}{{ render_keyword(kw, 'Suíte · ') }}{% endfor %}
           </div>
         </div>
       {% endmacro %}
@@ -363,7 +566,7 @@
   </section>
 
   <!-- ===================== ABA 4: RESUMO DE FALHAS ===================== -->
-  <section id="tab-failures" class="tab-panel">
+  <section id="tab-failures" role="tabpanel" aria-labelledby="tabbtn-failures" class="tab-panel">
     <div class="panel-box">
       <div class="version-filter">
         <label for="versionSelectFailures">Versão:</label>
@@ -371,6 +574,31 @@
         <span class="version-context meta">Detalhes da execução atual</span>
       </div>
       <h2>Testes com Falha</h2>
+      {% if extras.rerun %}
+      <details class="tech-section rerun-box" id="rerunBox">
+        <summary>▶️ Rodar de novo só as falhas ({{ extras.rerun.count }})</summary>
+        <p class="meta">Na pasta onde está o <code>output.xml</code> desta execução:</p>
+        {% for label, command in [('Reexecutar as falhas', extras.rerun.rerunfailed), ('Por nome de teste', extras.rerun.by_test), ('Juntar os resultados', extras.rerun.merge)] %}
+        <div class="command-line">
+          <span class="meta">{{ label }}</span>
+          <code>{{ command }}</code>
+          <button type="button" class="copy-btn" data-copy-text="{{ command }}">📋 Copiar</button>
+        </div>
+        {% endfor %}
+        {% if extras.rerun.truncated %}<p class="meta">O comando por nome inclui os primeiros 50 testes.</p>{% endif %}
+      </details>
+      {% endif %}
+      <div class="failure-filters" id="failureFilters">
+        <label class="filter-field">Causa
+          <select id="failureCauseFilter"><option value="">Todas</option></select>
+        </label>
+        <label class="filter-field">Tag
+          <select id="failureTagFilter"><option value="">Todas</option></select>
+        </label>
+        <label class="filter-field">Erro
+          <select id="failureSignatureFilter"><option value="">Todos</option></select>
+        </label>
+      </div>
       <div class="tree-toolbar" id="failureClassificationToolbar" {% if not failure_classifications %}hidden{% endif %}>
         <div class="filter-group" aria-label="Filtro por classificação de falha">
           <button type="button" class="filter-btn active" data-failure-filter="ALL">Todas (<span id="failKindAll">0</span>)</button>
@@ -393,7 +621,8 @@
 
       {% for test in failed_tests %}
         {% set fclass = failure_classifications.get(test.stable_id) %}
-        <div class="failure-card {% if fclass %}kind-{{ fclass.kind }}{% endif %}" data-stable-id="{{ test.stable_id }}" data-failure-kind="{{ fclass.kind if fclass else 'new_failure' }}">
+        {% set ftriage = triage.get(test.stable_id) %}
+        <div class="failure-card {% if fclass %}kind-{{ fclass.kind }}{% endif %}" data-stable-id="{{ test.stable_id }}" data-failure-kind="{{ fclass.kind if fclass else 'new_failure' }}" data-triage="{{ ftriage.category_label if ftriage else ('Sem triagem' if insights else '') }}" data-tags="{{ test.tags|join('\n') }}" data-signature="{{ extras.signatures.get(test.stable_id, '') }}">
           <div class="failure-header">
             <div>
               <div class="failure-title-row">
@@ -401,22 +630,60 @@
                 {% if fclass %}
                   <span class="failure-badge {{ fclass.kind }}">{{ fclass.label }}</span>
                 {% endif %}
+                {% if ftriage %}
+                  <span class="triage-badge triage-{{ ftriage.category }}">{{ ftriage.category_label }}</span>
+                {% elif triage is defined and insights %}
+                  <span class="triage-badge triage-none">Sem triagem</span>
+                {% endif %}
+                {% if quarantine.get(test.stable_id) %}
+                  <span class="triage-badge triage-quarantine" title="{{ quarantine[test.stable_id].reason }}">Quarentena</span>
+                {% endif %}
               </div>
               <div class="meta">Suíte: {{ test.suite_name }} · Duração: {{ "%.2f"|format(test.elapsed_s) }}s</div>
             </div>
             <div class="failure-header-actions">
+              <button class="copy-btn" type="button" data-reveal-test="{{ test.stable_id }}">🔎 Ver na árvore</button>
+              <button class="copy-btn" type="button" data-copy-link="{{ test.stable_id }}" data-link-tab="failures">🔗 Copiar link</button>
+              {% if links.triage_url %}<a class="copy-btn" href="{{ links.triage_url }}&amp;teste={{ test.stable_id|urlencode }}" target="_blank" rel="noopener noreferrer" title="Abre a interface administrativa (requer acesso local)">✏️ Classificar</a>{% endif %}
               {% if history %}<button class="copy-btn" type="button" data-history-test="{{ test.stable_id }}">📈 Histórico</button>{% endif %}
               <button class="copy-btn" type="button" onclick="copyFailureError(this)" data-test="{{ test.name }}" data-suite="{{ test.suite_name }}" data-step="{{ test.failed_step or '' }}" data-msg="{{ test.message or '' }}">📋 Copiar Erro</button>
             </div>
           </div>
+          {% if ftriage and (ftriage.owner or ftriage.ticket or ftriage.comment) %}
+          <div class="triage-detail">
+            {% if ftriage.owner %}<span>👤 {{ ftriage.owner }}</span>{% endif %}
+            {% if ftriage.ticket %}<span>🎫
+              {% if ftriage.ticket.startswith('https://') or ftriage.ticket.startswith('http://') %}<a href="{{ ftriage.ticket }}" target="_blank" rel="noopener noreferrer">{{ ftriage.ticket }}</a>
+              {% elif issue_url_pattern %}<a href="{{ issue_url_pattern.replace('{id}', ftriage.ticket) }}" target="_blank" rel="noopener noreferrer">{{ ftriage.ticket }}</a>
+              {% else %}{{ ftriage.ticket }}{% endif %}
+            </span>{% endif %}
+            {% if ftriage.comment %}<span>💬 {{ ftriage.comment }}</span>{% endif %}
+          </div>
+          {% endif %}
           {% if test.failed_step %}<div class="failure-step">Passo com falha: <span class="gherkin">{{ test.failed_step }}</span></div>{% endif %}
           <div class="failure-message">{{ test.message or "Sem mensagem de erro registrada." }}</div>
+          {% if extras.diffs.get(test.stable_id) %}{{ render_diff(extras.diffs[test.stable_id]) }}{% endif %}
           <div class="gallery">{{ render_test_artifacts(test.keywords) }}</div>
         </div>
       {% endfor %}
       </div>
-      <p id="noFailuresMatchFilter" class="meta" hidden>Nenhuma falha encontrada para a classificação selecionada.</p>
+      <p id="noFailuresMatchFilter" class="meta" hidden>Nenhuma falha encontrada para os filtros selecionados.</p>
     </div>
+    {% if extras.skipped_tests %}
+    <div class="panel-box" id="skippedPanel">
+      <h2>⏭️ Testes ignorados ({{ extras.skipped_tests|length }})</h2>
+      <div class="table-responsive">
+        <table>
+          <thead><tr><th>Teste</th><th>Suíte</th><th>Motivo</th></tr></thead>
+          <tbody>
+            {% for test in extras.skipped_tests %}
+            <tr><td>{{ test.name }}</td><td>{{ test.suite_name }}</td><td>{{ test.message or 'não informado' }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
   </section>
 
 </main>
@@ -461,4 +728,6 @@
   </div>
 </div>
 
+<script type="application/json" id="reportExtrasData">{{ {'timeline': extras.timeline, 'export': extras.export_rows, 'system_id': links.system_id or ''}|tojson }}</script>
 {% include "_report_scripts.html" %}
+{% include "_report_extras.html" %}

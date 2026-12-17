@@ -31,6 +31,18 @@ class Artifact:
 
 
 @dataclass
+class LogMessage:
+    """Mensagem de log de uma keyword (nível do Robot: TRACE…ERROR, FAIL, SKIP)."""
+
+    level: str
+    text: str
+
+
+# Tipos de nó exibidos na árvore além de KEYWORD.
+SETUP_KINDS = ("SETUP", "TEARDOWN")
+
+
+@dataclass
 class KeywordResult:
     name: str
     status: Status
@@ -41,6 +53,10 @@ class KeywordResult:
     children: list["KeywordResult"] = field(default_factory=list)
     elapsed_s: float = 0.0
     gherkin_step: str | None = None  # preenchido se a keyword é um passo Given/When/Then
+    # KEYWORD, SETUP, TEARDOWN ou estrutura de controle (FOR, ITERATION, IF,
+    # ELSE IF, ELSE, TRY, EXCEPT, FINALLY, WHILE, GROUP, VAR, RETURN…).
+    kind: str = "KEYWORD"
+    log: list[LogMessage] = field(default_factory=list)
 
 
 @dataclass
@@ -55,6 +71,8 @@ class TestResult:
     elapsed_s: float = 0.0
     gherkin_steps: list[str] = field(default_factory=list)
     failed_step: str | None = None
+    full_name: str = ""  # nome completo do Robot (Suite.Sub.Teste), usado em --test
+    start_time: str = ""  # ISO 8601; vazio quando o output.xml não informa
 
     @property
     def is_failed(self) -> bool:
@@ -74,6 +92,11 @@ class SuiteResult:
     tests: list[TestResult] = field(default_factory=list)
     suites: list["SuiteResult"] = field(default_factory=list)
     source: str = ""
+    setup: list[KeywordResult] = field(default_factory=list)
+    teardown: list[KeywordResult] = field(default_factory=list)
+    status: str = ""
+    message: str = ""  # ex.: falha no setup da suíte
+    full_name: str = ""
     _cached_all_tests: list[TestResult] | None = field(default=None, init=False, repr=False)
     _cached_status_summary: dict[str, int] | None = field(default=None, init=False, repr=False)
 
@@ -123,6 +146,19 @@ class HistoryEntry:
     tests: list[dict[str, object]] = field(default_factory=list)
     execution_id: str = ""
     system_version: str = ""
+    # Rastreabilidade da execução: branch, commit, build_id, build_url,
+    # environment e triggered_by (todos opcionais).
+    metadata: dict[str, str] = field(default_factory=dict)
+
+
+EXECUTION_METADATA_FIELDS = (
+    "branch",
+    "commit",
+    "build_id",
+    "build_url",
+    "environment",
+    "triggered_by",
+)
 
 
 @dataclass
@@ -144,3 +180,7 @@ class ReportData:
     failure_classifications: dict[str, dict[str, object]] = field(default_factory=dict)
     # None mantém a convenção legada: os detalhes pertencem à última execução.
     detailed_execution_id: str | None = None
+    execution_metadata: dict[str, str] = field(default_factory=dict)
+    triage: dict[str, dict[str, object]] = field(default_factory=dict)
+    quarantine: dict[str, dict[str, object]] = field(default_factory=dict)
+    insights: dict[str, object] = field(default_factory=dict)

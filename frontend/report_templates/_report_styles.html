@@ -166,17 +166,121 @@
   .timeline-dot.SKIP { background: var(--skip); }
   .timeline-dot.NOT_RUN { background: var(--muted); }
 
+  .trace-strip a { color: var(--accent, #1a73e8); }
+  .quality-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 8px; }
+  .quality-tile { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .quality-tile strong { display: block; font-size: 20px; }
+  .quality-tile small { color: var(--muted); font-size: 12px; }
+  .quality-reasons { margin: 6px 0 0; padding-left: 16px; font-size: 12px; color: var(--muted); }
+  .quality-panel h3 { font-size: 14px; margin: 18px 0 8px; }
+  .quality-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .quality-chip { border: 1px solid var(--border); border-radius: 12px; padding: 3px 10px; font-size: 12px; }
+  .quality-list { margin: 0; padding-left: 18px; font-size: 13px; }
+  code.signature { white-space: pre-wrap; word-break: break-word; font-size: 12px; }
+  .health-pill { display: inline-block; padding: 3px 10px; border-radius: 12px; font-weight: 700; font-size: 12px; }
+  .health-healthy { background: rgba(30, 142, 62, .15); color: var(--pass); }
+  .health-warning { background: rgba(227, 116, 0, .15); color: var(--flaky); }
+  .health-critical { background: rgba(217, 48, 37, .15); color: var(--fail); }
+  .health-stale { background: rgba(95, 99, 104, .15); color: var(--muted); }
+  .triage-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 700; border: 1px solid var(--border); color: var(--muted); }
+  .triage-product_bug { color: var(--fail); border-color: rgba(217, 48, 37, .35); }
+  .triage-automation { color: #1a73e8; border-color: rgba(26, 115, 232, .35); }
+  .triage-environment, .triage-test_data { color: var(--flaky); border-color: rgba(227, 116, 0, .35); }
+  .triage-none { border-style: dashed; }
+  .triage-quarantine { background: rgba(95, 99, 104, .15); }
+  .triage-detail { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); margin: 6px 0; }
   .warn-box { background: #fff8e1; border: 1px solid #f9ab00; padding: 10px 14px; border-radius: 6px; font-size: 13px; margin-bottom: 16px; color: #7f5100; }
   [data-theme="dark"] .warn-box { background: #332700; color: #ffeb87; }
   canvas#trendChart { max-height: 320px; }
   canvas#donutChart { max-height: 260px; }
 
-  /* Impressão Limpa / PDF */
+  /* ---- Árvore: tipos de nó, log e diferenças ---- */
+  .kind-badge { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; padding: 1px 6px; margin-right: 6px; border-radius: 4px; background: var(--tag-bg); color: var(--tag-text); }
+  .kind-SETUP > .kw-title .kind-badge, .kind-TEARDOWN > .kw-title .kind-badge { background: rgba(95, 99, 104, .18); color: var(--text); }
+  .control-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .kw-args { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--muted); margin-left: 4px; }
+  .log-flag { margin-left: 8px; font-size: 11px; font-weight: 700; color: var(--flaky); }
+  .kw-log { margin: 6px 0; border-left: 2px solid var(--border); padding-left: 8px; }
+  .log-line { display: flex; gap: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 2px 0; }
+  .log-text { white-space: pre-wrap; word-break: break-word; }
+  .log-level { flex: 0 0 auto; min-width: 44px; font-weight: 700; font-size: 10px; padding-top: 2px; color: var(--muted); }
+  .level-WARN .log-level, .level-WARN.log-line { color: var(--flaky); }
+  .level-ERROR .log-level, .level-ERROR.log-line, .level-FAIL .log-level { color: var(--fail); }
+  .level-SKIP .log-level { color: var(--skip); }
+  .level-DEBUG, .level-TRACE { opacity: .75; }
+  .kw-node.kw-origin > .kw-title { outline: 2px solid var(--fail); outline-offset: 1px; border-radius: 4px; background: rgba(217, 48, 37, .08); }
+  .flash-highlight { animation: flashHighlight 2.4s ease-out; }
+  @keyframes flashHighlight { 0%, 40% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 0 transparent; } }
+  .skip-reason { margin: 6px 0; padding: 8px 10px; border-radius: 6px; background: rgba(249, 171, 0, .12); font-size: 13px; }
+  .suite-message { margin: 6px 0 10px; }
+  .diff-block { margin: 8px 0; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 12px; overflow-x: auto; }
+  .diff-pair > div { display: flex; gap: 10px; align-items: baseline; margin: 3px 0; }
+  .diff-label { flex: 0 0 110px; color: var(--muted); font-weight: 600; }
+  .diff-block code { white-space: pre-wrap; word-break: break-word; }
+  mark.diff-removed { background: rgba(217, 48, 37, .22); color: inherit; border-radius: 2px; }
+  mark.diff-added { background: rgba(30, 142, 62, .22); color: inherit; border-radius: 2px; }
+  .diff-line { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
+  .diff-removed { background: rgba(217, 48, 37, .12); }
+  .diff-added { background: rgba(30, 142, 62, .12); }
+  .diff-hunk { color: var(--muted); }
+
+  /* ---- Seções técnicas recolhíveis ---- */
+  .tech-section { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin: 12px 0; }
+  .tech-section > summary { cursor: pointer; font-weight: 600; }
+  .log-highlights { list-style: none; margin: 8px 0 0; padding: 0; }
+  .log-highlights li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .log-highlights small { flex-basis: 100%; }
+  .link-btn { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; font-size: 12px; }
+  .timeline-chart { overflow-x: auto; }
+  .timeline-chart svg { min-width: 760px; width: 100%; height: auto; }
+  .tl-grid { stroke: var(--border); stroke-width: 1; }
+  .tl-axis, .tl-label { fill: var(--muted); font-size: 10px; }
+  .tl-label { fill: var(--text); }
+  .tl-bar { cursor: pointer; }
+  .tl-PASS { fill: var(--pass); }
+  .tl-FAIL { fill: var(--fail); }
+  .tl-SKIP { fill: var(--skip); }
+  .tl-NOT_RUN { fill: var(--muted); }
+  .tl-bar:hover, .tl-bar:focus { opacity: .75; outline: none; stroke: var(--text); stroke-width: 1; }
+  .command-line { display: grid; grid-template-columns: 160px 1fr auto; gap: 10px; align-items: center; margin: 6px 0; }
+  .command-line code { font-size: 12px; background: var(--bg); padding: 6px 8px; border-radius: 4px; word-break: break-all; }
+  .failure-filters { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0; }
+  .failure-filters select { max-width: 360px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); }
+
+  /* ---- Resumo, funcionalidades e duração ---- */
+  .summary-box ul { margin: 0; padding-left: 20px; line-height: 1.6; }
+  .feature-pill { display: inline-block; padding: 2px 9px; border-radius: 10px; font-size: 11px; font-weight: 700; }
+  .feature-healthy { background: rgba(30, 142, 62, .15); color: var(--pass); }
+  .feature-warning { background: rgba(227, 116, 0, .15); color: var(--flaky); }
+  .feature-critical { background: rgba(217, 48, 37, .15); color: var(--fail); }
+  .feature-empty { background: rgba(95, 99, 104, .15); color: var(--muted); }
+  .rate-bar { display: inline-block; vertical-align: middle; width: 90px; height: 8px; margin-right: 6px; border-radius: 4px; background: rgba(217, 48, 37, .25); overflow: hidden; }
+  .rate-bar span { display: block; height: 100%; background: var(--pass); }
+  .duration-slow { color: var(--fail); font-weight: 600; }
+  .downloads-menu { position: relative; }
+  .downloads-menu > summary { list-style: none; }
+  .downloads-menu > summary::-webkit-details-marker { display: none; }
+  .downloads-list { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 200px; display: flex; flex-direction: column; background: var(--card-bg); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, .12); }
+  .downloads-list a { padding: 8px 12px; color: var(--text); text-decoration: none; font-size: 13px; }
+  .downloads-list a:hover { background: var(--hover); }
+  a.copy-btn { text-decoration: none; color: inherit; display: inline-flex; align-items: center; }
+  .offscreen { position: fixed; left: -9999px; top: 0; opacity: 0; }
+
+  /* ---- Acessibilidade: foco visível ---- */
+  [role="button"]:focus-visible, .tab-btn:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* ---- Impressão: visão executiva + falhas, sem a árvore técnica ---- */
   @media print {
-    header .header-actions, .tabs, .tree-toolbar, .tags-panel, .copy-btn, .version-filter, .version-toolbar, .lightbox, .advanced-filters, .history-modal, .inline-history-btn { display: none !important; }
-    .tab-panel { display: block !important; margin-bottom: 30px; }
+    header .header-actions, .tabs, .tree-toolbar, .tags-panel, .copy-btn, .version-filter, .version-toolbar, .lightbox, .advanced-filters, .history-modal, .inline-history-btn, .visibility-controls, .failure-filters, #failureClassificationToolbar, .rerun-box, .history-link-btn::after { display: none !important; }
+    #tab-dev, #tab-versions { display: none !important; }
+    #tab-po, #tab-failures { display: block !important; margin-bottom: 30px; }
+    #tab-failures { break-before: page; }
     body { background: #fff !important; color: #000 !important; }
+    main { max-width: none !important; padding: 0 !important; }
     .panel-box, .card, .failure-card { border: 1px solid #ccc !important; box-shadow: none !important; break-inside: avoid; }
-    .suite-children, .test-children, .kw-children { display: block !important; }
+    .failure-card[hidden] { display: block !important; }
+    .gallery img { max-height: 220px; width: auto; }
+    .history-link-btn { color: #000 !important; text-decoration: none !important; }
+    canvas { max-height: 240px !important; }
   }
 </style>
